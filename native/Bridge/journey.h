@@ -1,7 +1,7 @@
 #pragma once
 static double journey_attribute(RV item,const char* key){
     RV map=get_member(item,"attributes_data");double n=NAN;
-    if(isfinite(number(map))&&number(map)>=0){RV args[2]={map,string_value(key)},exists=call_builtin(0x51e3f20,2,args);if(number(exists)==1){RV value=call_builtin(0x51e4510,2,args);n=number(value);release_value(&value);}release_value(&exists);}
+    if(safe_map_valid(map)){RV value=safe_map_get(map,key);n=number(value);release_value(&value);}
     release_value(&map);return n;
 }
 static void append_journey(RV player){

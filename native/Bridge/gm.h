@@ -45,6 +45,32 @@ static double builtin_var(uintptr_t address){RV r={.kind=5};((VarGetter)(game+ad
 static double member_number(RV obj,const char* name){RV r=get_member(obj,name);double n=number(r);release_value(&r);return n;}
 static double global_number(const char* name){RV r=get_global(name);double n=number(r);release_value(&r);return n;}
 static bool valid_object(RV v){return (v.kind&0xffffff)==6 && v.ptr;}
+#define SAFE_MAP_VALID_DEFINED
+static bool safe_map_valid(RV map){
+    double n=number(map);if(!isfinite(n)||n<0||floor(n)!=n)return false;
+    RV a[2]={map,numeric(1)},v=call_builtin(0x51dfef0,2,a);
+    bool ok=number(v)==1;release_value(&v);return ok;
+}
+static RV safe_map_get(RV map,const char* key){
+    if(!safe_map_valid(map))return (RV){.kind=5};
+    RV args[2]={map,string_value(key)},exists=call_builtin(0x51e3f20,2,args);
+    bool ok=number(exists)==1;release_value(&exists);
+    if(!ok)return (RV){.kind=5};
+    return call_builtin(0x51e4510,2,args);
+}
+static bool safe_grid_valid(RV grid){
+    double n=number(grid);if(!isfinite(n)||n<0||floor(n)!=n)return false;
+    RV a[2]={grid,numeric(5)},v=call_builtin(0x51dfef0,2,a);
+    bool ok=number(v)==1;release_value(&v);return ok;
+}
+static double safe_grid_get(RV grid,int gx,int gy,double fallback){
+    if(gx<0||gy<0||!safe_grid_valid(grid))return fallback;
+    RV rw=call_builtin(0x51e2340,1,&grid),rh=call_builtin(0x51e0e90,1,&grid);
+    double w=number(rw),h=number(rh);release_value(&rw);release_value(&rh);
+    if(!isfinite(w)||!isfinite(h)||gx>=w||gy>=h)return fallback;
+    RV a[3]={grid,numeric(gx),numeric(gy)},v=call_builtin(0x51e0c70,3,a);
+    double r=number(v);release_value(&v);return isfinite(r)?r:fallback;
+}
 static double centered_camera_id=-1,old_free_camera,center_player_x,center_player_y;
 static bool auto_center;
 static double observed_camera_id=-1;
@@ -104,10 +130,9 @@ static bool any_visible_gui(const char* parent){
     return false;
 }
 static double character_stat(const char* key){
-    RV map=get_global("characterDataMap");if(!isfinite(number(map)))return NAN;
-    RV args[2]={map,string_value(key)};
-    if(number(call_builtin(0x51e3f20,2,args))!=1){release_value(&map);return NAN;}
-    RV value=call_builtin(0x51e4510,2,args);double result=number(value);release_value(&value);release_value(&map);return result;
+    RV map=get_global("characterDataMap");
+    if(!safe_map_valid(map)){release_value(&map);return NAN;}
+    RV value=safe_map_get(map,key);double result=number(value);release_value(&value);release_value(&map);return result;
 }
 static void refresh_vitals(bool play){
     shared->vital_valid=0;
@@ -127,9 +152,10 @@ static uint32_t blocking_ui(void){
     const char* loading[]={"o_smoothRoomChanger","o_loading","o_gameLoader","o_save_error_panel"};
     for(int i=0;i<4;i++){RV obj=find_instance(loading[i]);if(valid_object(obj))result|=32;release_value(&obj);}
     for(int i=0;i<13;i++)if(member_number(menu,flags[i])==1)result|=i<2?1:32;
-    if(valid_object(find_instance("o_dialogue")))result|=2;
+    release_value(&menu);
+    RV dlg=find_instance("o_dialogue");if(valid_object(dlg))result|=2;release_value(&dlg);
     if(any_visible_gui("o_confirm_panel"))result|=4;
-    if(valid_object(find_instance("o_hoverRenderContent")))result|=8;
+    RV hover=find_instance("o_hoverRenderContent");if(valid_object(hover))result|=8;release_value(&hover);
     // The full-screen world map leaves o_modificatorsMenu.mapActive at zero.
     // Its own instance exists only while open (including the journal map).
     RV world_map=find_instance("o_globalmap");
@@ -176,9 +202,9 @@ static void inspect_variables(double page){
     if((page>=1000&&page<2000)||(page>=3000&&page<5000)){
         RV map=get_global("characterDataMap");int map_page=(int)page-1000;
         if(page>=3000){release_value(&map);map_page=0;int n=(int)page-3000;
-            if(n==999)map=get_global("timeDataMap");else if(n>=1000&&n<1100){map=get_global("consum_stat_data");if(n>1000){RV key=string_value("grill_stick"),args[2]={map,key},row=call_builtin(0x51e4510,2,args);release_value(&map);map=row;}}else{RV args[2]={numeric(4770),numeric(n%256)},id=call_builtin(0x51f2980,2,args),item=instance_from_id(id);map=get_member(item,n<256?"data":n<512?"attributes_value_map":"attributes_data");release_value(&id);release_value(&item);}}
+            if(n==999)map=get_global("timeDataMap");else if(n>=1000&&n<1100){map=get_global("consum_stat_data");if(n>1000){RV row=safe_map_get(map,"grill_stick");release_value(&map);map=row;}}else{RV args[2]={numeric(4770),numeric(n%256)},id=call_builtin(0x51f2980,2,args),item=instance_from_id(id);map=get_member(item,n<256?"data":n<512?"attributes_value_map":"attributes_data");release_value(&id);release_value(&item);}}
         char* out=shared->diagnostic;out[0]=0;
-        if(!isfinite(number(map)))return;
+        if(!safe_map_valid(map)){release_value(&map);return;}
         RV key=call_builtin(0x51e3ff0,1,&map);int first=map_page*28;
         for(int i=0;i<2000&&(key.kind&0xffffff)!=5;i++){
             RV args[2]={map,key};

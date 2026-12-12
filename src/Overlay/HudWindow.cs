@@ -26,6 +26,10 @@ public sealed class HudWindow : Window
     private readonly List<(Button Button,int Direction)> navigation=[];
     private bool walking;
     private int speedShown;
+    private bool hasObservedWalkState;
+    private uint lastWalkState;
+    private long lastAlertSoundTick;
+    private string latestProvisionsTooltip="";
     private nint handle;
     private double dpi=1,viewportWidth=1920,viewportHeight=1080;
     private int originX,originY;
@@ -38,6 +42,14 @@ public sealed class HudWindow : Window
     private HudRect placement,dragStart;
     private static readonly Brush Muted=new SolidColorBrush(Color.FromRgb(170,167,181));
     private static readonly Brush Active=new SolidColorBrush(Color.FromRgb(221,201,152));
+    private static readonly Brush ToastBrush=new SolidColorBrush(Color.FromRgb(138,224,168));
+    private static readonly Geometry EnchantGlyph=CreateEnchantGlyph();
+    private static Geometry CreateEnchantGlyph()
+    {
+        var g=Geometry.Parse("M 12,1 L 14.8,8.5 L 22,12 L 14.8,15.5 L 12,23 L 9.2,15.5 L 2,12 L 9.2,8.5 Z M 19,2 L 20,4.5 L 22.5,5.5 L 20,6.5 L 19,9 L 18,6.5 L 15.5,5.5 L 18,4.5 Z");
+        g.Freeze();
+        return g;
+    }
     public HudWindow(MainWindow owner)
     {
         coordinator=owner;Title="晶石助手 · 游戏增强";Width=HudGeometry.DefaultWidth;Height=HudGeometry.DefaultHeight;
@@ -92,8 +104,9 @@ public sealed class HudWindow : Window
         autoStow=Add("gears","自动收纳","打开 I 和装备的背包后自动收纳战利品",0,owner.ToggleAutoStow);
         Add("gears","逐点退回","消耗宝石与历练机会退回属性或技能点，再在原版界面重新分配",0,owner.OpenBuildEditor);
         Add("save-backup","立即存档","保存当前游戏进度 · Ctrl+Alt+F5；从游戏原版 Load → 自动存档读取",2,owner.SaveNow);
+        AddCustom(new System.Windows.Shapes.Path{Data=EnchantGlyph,Fill=new SolidColorBrush(Color.FromRgb(212,188,238)),Stretch=Stretch.Uniform,Width=23,Height=23,IsHitTestVisible=false},"附魔","定向附魔台：消耗 2 张附魔卷轴按原版词条池定向附魔，支持 1 卷轴手动 SL 快速快照",0,owner.OpenEnchant);
         actions.Children.Clear();
-        foreach(int i in new[]{18,13,16,0,1,2,3,4,5,6,7,8,15,9,14,17,10,11,12})actions.Children.Add(cells[i].Button);
+        foreach(int i in new[]{18,13,16,0,1,2,3,4,5,6,7,8,15,9,14,17,19,10,11,12})actions.Children.Add(cells[i].Button);
         Grid.SetRow(provisions,3);body.Children.Add(provisions);Grid.SetRow(equipment,4);body.Children.Add(equipment);
         var footerRow=new DockPanel();Grid.SetRow(footerRow,5);body.Children.Add(footerRow);
         var version=new TextBlock{Text=$"v{App.Version}",FontSize=10,Foreground=Muted,Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Center};
@@ -140,10 +153,12 @@ public sealed class HudWindow : Window
         thumb.DragCompleted+=(_,e)=>{if(e.Canceled){placement=dragStart;ApplyPlacement();}else ApplyDrag();dragging=false;SavePlacement();if(App.UiTestMode)UserPreferences.Log($"drag-end {corner} {placement}");};
         return thumb;
     }
-    private Button Add(string icon,string label,string tooltip,uint capability,Action callback)
+    private Button Add(string icon,string label,string tooltip,uint capability,Action callback)=>
+        AddCustom(HudIcon.Create(icon,23),label,tooltip,capability,callback);
+    private Button AddCustom(FrameworkElement visual,string label,string tooltip,uint capability,Action callback)
     {
         var content=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
-        var visual=HudIcon.Create(icon,23);var caption=new TextBlock{Text=label,Margin=new Thickness(5,0,0,0),VerticalAlignment=VerticalAlignment.Center};
+        var caption=new TextBlock{Text=label,Margin=new Thickness(5,0,0,0),VerticalAlignment=VerticalAlignment.Center};
         content.Children.Add(visual);content.Children.Add(caption);
         var button=new Button{Content=content,ToolTip=tooltip,Padding=new Thickness(1),Margin=new Thickness(1)};
         AutomationProperties.SetName(button,label);button.Click+=(_,_)=>callback();actions.Children.Add(button);cells.Add((button,visual,caption,capability));return button;
@@ -156,6 +171,9 @@ public sealed class HudWindow : Window
         var forageCell=cells.First(c=>c.Button==autoForage);
         forageCell.Icon.Visibility=Visibility.Collapsed;forageCell.Label.Visibility=Visibility.Visible;
         forageCell.Label.Margin=new Thickness(0);forageCell.Label.FontSize=11;
+        var stowCell=cells.First(c=>c.Button==autoStow);
+        stowCell.Icon.Visibility=Visibility.Collapsed;stowCell.Label.Visibility=Visibility.Visible;
+        stowCell.Label.Margin=new Thickness(0);stowCell.Label.FontSize=11;
     }
     private void AddSupplyMenu(Button button,bool water)
     {
@@ -223,10 +241,21 @@ public sealed class HudWindow : Window
             button.BorderBrush=walking&&(state!.WalkDirection==direction||state.WalkDirection==direction+10)?Active:Muted;
             button.ToolTip=walking?state!.WalkStatus+"\n点击任一方向停止 · Ctrl+Alt+End":direction==5?"角色走到地图中心 · Ctrl+Alt+Home":direction>=6?$"走到地图{EngineState.WalkDestinationName(direction)}后停下 · 遇敌停止":$"走到{EngineState.WalkDestinationName(direction)}并切入相邻地图 · 遇敌停止";
         }
-        var estimate=estimator.Update(current?state!.Telemetry:new(),readings[0],readings[1],coordinator.Preferences.HungerPerHour,coordinator.Preferences.ThirstPerHour);
-        provisions.Text=$"食物 {JourneyEstimator.Duration(estimate.FoodHours)} · 水 {JourneyEstimator.Duration(estimate.WaterHours)}";
-        provisions.ToolTip=estimate.Explanation;
-        var gear=current?state!.Telemetry.Journey.Equipment:[];
+        var telemetry=current?state!.Telemetry:new CharacterTelemetry();
+        var estimate=estimator.Update(telemetry,readings[0],readings[1],coordinator.Preferences.HungerPerHour,coordinator.Preferences.ThirstPerHour);
+        var carriedProvisions=current?telemetry.Journey.Provisions:[];
+        var expiringFoods=GetExpiringFoods(carriedProvisions);
+        provisions.Inlines.Clear();
+        provisions.Inlines.Add(new Run($"食物 {JourneyEstimator.Duration(estimate.FoodHours)} · 水 {JourneyEstimator.Duration(estimate.WaterHours)}"){Foreground=Brushes.Wheat});
+        if(expiringFoods.Length>0){
+            double soonest=expiringFoods[0].FreshHours!.Value;
+            string soonestLabel=soonest<=0?"已变质":$"{soonest:0.#}h";
+            provisions.Inlines.Add(new Run(" · "){Foreground=Muted});
+            provisions.Inlines.Add(new Run($"⚠ {expiringFoods.Length} 份食物临期（最短 {soonestLabel}）"){Foreground=soonest<4?Brushes.Tomato:Brushes.Gold});
+        }
+        latestProvisionsTooltip=BuildProvisionsTooltip(estimate,carriedProvisions);
+        provisions.ToolTip=latestProvisionsTooltip;
+        var gear=current?telemetry.Journey.Equipment:[];
         var warnings=gear.Where(g=>JourneyEstimator.Severity(g,coordinator.Preferences.DurabilityWarning)>0).OrderByDescending(g=>JourneyEstimator.Severity(g,coordinator.Preferences.DurabilityWarning)).ToArray();
         equipment.Text=!current?"装备：等待数据":warnings.Length>0?string.Join(" · ",warnings.Select(g=>$"{StatMechanics.CleanLabel(g.Name)} {(g.Current<=0?"已损坏":$"{g.Current/g.Maximum*100:0}%")}")):gear.Length>0?"装备耐久正常":"装备耐久：暂无数据";
         equipment.Foreground=Muted;
@@ -235,10 +264,85 @@ public sealed class HudWindow : Window
             equipment.Inlines.Add(new Run($"{StatMechanics.CleanLabel(g.Name)} {(g.Current<=0?"已损坏":$"{g.Current/g.Maximum*100:0}%")}"){Foreground=g.Current<=0?Brushes.Tomato:Brushes.Gold});
         }}
         equipment.ToolTip=string.Join("\n",gear.Select(g=>$"{StatMechanics.CleanLabel(g.Name)}：{g.Current:0.#}/{g.Maximum:0.#}（{g.Current/g.Maximum*100:0.#}%）"));
-        // Keep backup progress/results visible even after a completed journey.
-        footer.Text=coordinator.Saves.Busy?coordinator.SaveStatus:walking?state!.WalkStatus:!current||coordinator.SaveStatus!="备份保存已落盘的进度"?coordinator.SaveStatus:state!.WalkState>1?state.WalkStatus:coordinator.Preferences.AutoDrink||coordinator.Preferences.AutoTorch?coordinator.SupplyStatus:coordinator.SaveStatus;
-        footer.ToolTip=footer.Text;
-        if(coordinator.ExitRequested)footer.Text="存档操作完成后自动退出助手…";
+
+        // Throttled subtle alert sound strictly once per transition into a hazard stop (threat/water/damage).
+        uint observedWalkState=current?state!.WalkState:0u;
+        if(current&&hasObservedWalkState&&observedWalkState!=lastWalkState&&state!.IsHazardWalkStop){
+            long nowTick=Environment.TickCount64;
+            if(coordinator.Preferences.DangerAlertSound&&!App.UiTestMode&&nowTick-lastAlertSoundTick>=1500){
+                lastAlertSoundTick=nowTick;
+                try{System.Media.SystemSounds.Exclamation.Play();}catch{}
+            }
+        }
+        if(current){hasObservedWalkState=true;lastWalkState=observedWalkState;}
+        else{hasObservedWalkState=false;lastWalkState=0;}
+
+        // Severity-colored footer: Normal Silver / Warning Gold / Emergency Tomato.
+        (string footerMessage,Brush footerBrush)=ResolveFooter(state,current);
+        footer.Text=footerMessage;
+        footer.Foreground=footerBrush;
+        footer.ToolTip=footerMessage;
+    }
+    private (string Text,Brush Color) ResolveFooter(EngineState? state,bool current)
+    {
+        if(coordinator.ExitRequested)return("存档操作完成后自动退出助手…",Brushes.Gold);
+        if(coordinator.Saves.Busy)return(coordinator.SaveStatus,Brushes.Gold);
+        if(current&&state!.WalkHazardAlert is {} hazardAlert)return(hazardAlert,Brushes.Tomato);
+        if(walking)return(state!.WalkStatus,Brushes.Silver);
+        if(!current&&coordinator.ConnectionIssue!=ConnectionIssueKind.None){
+            Brush issueBrush=coordinator.ConnectionIssue is ConnectionIssueKind.ElevationRequired or ConnectionIssueKind.RunningFromTempArchive or ConnectionIssueKind.StaleBridgeVersion?Brushes.Gold:Brushes.Tomato;
+            return($"⚠ {coordinator.ConnectionHeadline} · 点击「设置」查看",issueBrush);
+        }
+        if(coordinator.GetActiveAutoBackupToast() is {} toast)return(toast.Message,toast.IsWarning?Brushes.Gold:ToastBrush);
+        int reminderMinutes=coordinator.Preferences.UnsavedReminderMinutes;
+        if(current&&reminderMinutes>0&&coordinator.MinutesSinceLastSave is double mins&&mins>=reminderMinutes)
+            return($"⚠ 已 {(int)Math.Floor(mins)} 分钟未存档 · 按 Ctrl+Alt+F5 立即存档",Brushes.Gold);
+        if(!current||coordinator.SaveStatus!="备份保存已落盘的进度")return(coordinator.SaveStatus,Brushes.Silver);
+        if(state!.WalkState>1)return(state.WalkStatus,Brushes.Silver);
+        if(coordinator.Preferences.AutoDrink||coordinator.Preferences.AutoTorch)return(coordinator.SupplyStatus,Brushes.Silver);
+        return(coordinator.SaveStatus,Brushes.Silver);
+    }
+    public static Provision[] GetExpiringFoods(IReadOnlyList<Provision> items,double thresholdHours=12)=>
+        items.Where(p=>!p.Water&&p.FreshHours is double fh&&double.IsFinite(fh)&&fh<thresholdHours)
+            .OrderBy(p=>p.FreshHours!.Value)
+            .ToArray();
+    public static string BuildProvisionsTooltip(SupplyEstimate estimate,IReadOnlyList<Provision> items)
+    {
+        var foods=items.Where(p=>!p.Water).OrderBy(p=>p.FreshHours??double.PositiveInfinity).ToArray();
+        var waters=items.Where(p=>p.Water).ToArray();
+        if(foods.Length==0&&waters.Length==0)return estimate.Explanation;
+        var b=new System.Text.StringBuilder();
+        var expiring=GetExpiringFoods(items);
+        if(expiring.Length>0){
+            b.AppendLine($"⚠ 保鲜预警：有 {expiring.Length} 份随身食物不足 12 小时变质，建议优先食用！");
+            b.AppendLine();
+        }
+        if(foods.Length>0){
+            b.AppendLine("随身食物（按剩余保鲜时间升序）：");
+            foreach(var p in foods){
+                string fresh=p.FreshHours is not double fh||!double.IsFinite(fh)?"长期保存":fh<=0?"⚠ 已变质 (0h)":fh<12?$"⚠ 临期 {fh:0.#}h":$"保鲜 {fh:0.#}h";
+                b.AppendLine($"• [{fresh}] {StatMechanics.CleanLabel(p.Name)} ×{p.Uses:0} · 饥饿 {CharacterTelemetry.Format(p.Hunger,"")} / 口渴 {CharacterTelemetry.Format(p.Thirst,"")}");
+            }
+        }
+        if(waters.Length>0){
+            if(b.Length>0)b.AppendLine();
+            b.AppendLine("随身饮水：");
+            foreach(var p in waters)
+                b.AppendLine($"• {StatMechanics.CleanLabel(p.Name)} ×{p.Uses:0} · 口渴 {CharacterTelemetry.Format(p.Thirst,"")}");
+        }
+        int marker=estimate.Explanation.IndexOf("\n\n随身补给：",StringComparison.Ordinal);
+        string summary=marker>=0?estimate.Explanation[..marker]:estimate.Explanation;
+        if(!string.IsNullOrWhiteSpace(summary)){
+            b.AppendLine();
+            b.Append(summary);
+        }
+        return b.ToString().TrimEnd();
+    }
+    public FrameworkElement BuildProvisionsTooltipPreview()
+    {
+        var box=new Border{Background=new SolidColorBrush(Color.FromRgb(24,23,32)),BorderBrush=new SolidColorBrush(Color.FromRgb(113,103,128)),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(5),Padding=new Thickness(12)};
+        box.Child=new TextBlock{Text=latestProvisionsTooltip,Foreground=new SolidColorBrush(Color.FromRgb(225,213,188)),FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=12,TextWrapping=TextWrapping.Wrap,LineHeight=19};
+        return box;
     }
     public void Place(Native.Rect bounds,nint gameWindow)
     {

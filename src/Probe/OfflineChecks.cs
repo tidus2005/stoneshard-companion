@@ -10,6 +10,8 @@ internal static class OfflineChecks
     public static async Task Run(string root,string? saveRunner=null)
     {
         GameCompatibilityChecks.Run();
+        LiveBuildChecks.Run();
+        LiveEnchantChecks.Run();
         await RespecChecks.Run();
         await LiveSaveChecks.Run();
         IntentChecks.Run();
@@ -60,6 +62,15 @@ internal static class OfflineChecks
         Check(decoded.Ready&&decoded.Fresh&&decoded.SceneReady&&decoded.Capabilities==64&&decoded.WalkDirection==4&&decoded.WalkPhase==1&&decoded.WalkKeysEnabled&&decoded.WalkX==2327&&decoded.WalkY==1183&&decoded.LabelDrawOverrides==12345,"v8 snapshot decodes keyboard mode and preserves existing tail fields");
         Check((decoded with{WalkState=2,WalkDirection=6}).WalkStatus=="已到达左上角"&&(decoded with{WalkState=2,WalkDirection=11}).WalkStatus=="已到达人物正上方边缘","corner and relative arrival show their real destination");
         Check((decoded with{WalkPhase=0,WalkDirection=14}).WalkStatus.Contains("人物正右方边缘")&&(decoded with{WalkPhase=1}).WalkStatus.Contains("相邻地图"),"keyboard and crossing routes have distinct progress");
+        var waterStop=decoded with{WalkState=10};
+        Check(waterStop.IsHazardWalkStop&&waterStop.WalkStatus.Contains("深水")&&waterStop.WalkHazardAlert=="⚠ 检测到深水/海域，已自动停步！","v27 WALK_WATER hazard stop decoded with alert");
+        var damageStop=decoded with{WalkState=11};
+        Check(damageStop.IsHazardWalkStop&&damageStop.WalkStatus.Contains("生命下降")&&damageStop.WalkHazardAlert=="⚠ 生命下降/受到伤害，已紧急停步！","v27 WALK_DAMAGE hazard stop decoded with alert");
+        var threatStop=decoded with{WalkState=4};
+        Check(threatStop.IsHazardWalkStop&&threatStop.WalkHazardAlert=="⚠ 发现敌对威胁，已紧急停步！","WALK_THREAT hazard alert present");
+        Check(!(decoded with{WalkState=2}).IsHazardWalkStop&&(decoded with{WalkState=2}).WalkHazardAlert is null,"normal arrival is not a hazard stop");
+        Check(EngineBridge.BridgeVersion==27&&EngineBridge.SnapshotSize==128904&&EngineBridge.MappingSize==131072,"bridge protocol v27 ABI constants intact");
+        Check((uint)EngineCommand.EnchantRead==23&&(uint)EngineCommand.EnchantApply==24,"bridge protocol v27 enchant command ids match contract");
         await Fails(()=>Task.Run(()=>EngineBridge.DecodeSnapshot(new byte[3960])),"数据不完整");
         var p=new SupplyPolicy();var s=new SupplyObservation(10000,1,true,true,true,true,65,5,0,2,true);
         Check(p.Evaluate(s,true,false,25)==SupplyAction.None,"scene entry grace period");s=s with{Now=13000};

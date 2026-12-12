@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 #define BRIDGE_MAGIC 0x53484331u
-#define BRIDGE_VERSION 26u
+#define BRIDGE_VERSION 27u
 #define BRIDGE_MESSAGE (WM_APP + 0x437)
 #define CMD_REFRESH 1
 #define CMD_SPEED 2
@@ -13,6 +13,8 @@
 #define CMD_VISOR 5
 #define CMD_RESET 6
 #define CMD_DIAGNOSTIC 7
+#define CMD_ENCHANT_READ 23
+#define CMD_ENCHANT_APPLY 24
 
 // Single controller, single main-thread consumer. Request/status use separate
 // sequence counters, updated last using interlocked release barriers.
@@ -84,6 +86,7 @@ _Static_assert(offsetof(SharedState,combat_response)==120704,"combat response AB
 _Static_assert(offsetof(SharedState,combat_enabled)==128896,"combat enabled ABI");
 
 _Static_assert(sizeof(SharedState) <= 131072, "mapping bounds");
+_Static_assert(offsetof(SharedState,fodder_selection)==61312,"request payload ABI");
 _Static_assert(offsetof(SharedState,build_response)==63360,"build response ABI");
 _Static_assert(offsetof(SharedState,scene_ready)==3772,"scene ABI");
 _Static_assert(offsetof(SharedState,preferred_multiplier)==3792,"intent ABI");

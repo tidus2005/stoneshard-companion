@@ -28,6 +28,6 @@ int main(void){
  reset();fail_cost=true;check(br_commit()!=NULL);check(points==1&&gems==1&&credits==2&&br_refund_locked);check(br_commit()!=NULL&&charge_calls==1&&gems==1);
  reset();fail_finish=true;check(br_commit()!=NULL);check(br_refund_locked);check(br_commit()!=NULL&&charge_calls==1);
  // Every combination of known UI flags; only a tooltip can accompany these actions.
- for(unsigned flags=0;flags<64;flags++)for(unsigned cmd=1;cmd<=21;cmd++)check(action_ui_blocked(cmd,flags)==((cmd==14||cmd==19||cmd==21)?(flags&~8u)!=0:flags!=0));
+ for(unsigned flags=0;flags<64;flags++)for(unsigned cmd=1;cmd<=24;cmd++)check(action_ui_blocked(cmd,flags)==((cmd==14||cmd==19||cmd==21||cmd==24)?(flags&~8u)!=0:flags!=0));
  printf("PASS native refund commit fault injection and UI guards (%d checks)\n",checks);
 }

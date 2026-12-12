@@ -48,8 +48,8 @@ static void refresh_combat(bool play,RV player){
     if(fog||!isfinite(mx)||!isfinite(my))return;
     RV key=string_value("o_unit"),asset=call_builtin(0x5336680,1,&key);
     if(!isfinite(number(asset))||number(asset)<0){release_value(&asset);return;}
-    RV args[5]={numeric(mx),numeric(my),asset,numeric(0),numeric(0)};
-    RV id=call_builtin(0x51f5e70,5,args),target=instance_from_id(id);release_value(&id);release_value(&asset);
+    RV args[5]={numeric(mx),numeric(my),asset,numeric(0),numeric(1)};
+    RV id=call_instance_builtin(0x51f14f0,player,5,args),target=instance_from_id(id);release_value(&id);release_value(&asset);
     double target_id=member_number(target,"id");
     // Missing visibility information is not permission to expose hidden units.
     if(!valid_object(target)||target_id==member_number(player,"id")||combat_number(target,"is_life")!=1||combat_number(target,"isVisible")!=1){release_value(&target);return;}

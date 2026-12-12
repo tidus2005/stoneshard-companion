@@ -5,7 +5,13 @@ static int br_contracts,br_credit,br_ledger,br_gems[BR_GEM_COUNT];
 static bool br_safe_place;
 static char br_place[80];
 static double br_gem_ids[BR_GEM_COUNT][128];
-static bool br_map_valid(RV map){double n=number(map);if(!isfinite(n)||n<0||floor(n)!=n)return false;RV a[2]={map,numeric(1)},v=call_builtin(0x51dfef0,2,a);bool ok=number(v)==1;release_value(&v);return ok;}
+static bool br_map_valid(RV map){
+#ifdef SAFE_MAP_VALID_DEFINED
+    return safe_map_valid(map);
+#else
+    double n=number(map);if(!isfinite(n)||n<0||floor(n)!=n)return false;RV a[2]={map,numeric(1)},v=call_builtin(0x51dfef0,2,a);bool ok=number(v)==1;release_value(&v);return ok;
+#endif
+}
 static RV br_map_get(RV map,const char* key){if(!br_map_valid(map))return (RV){.kind=5};RV a[2]={map,string_value(key)};return call_builtin(0x51e4510,2,a);}
 static bool br_map_number_set(RV map,const char* key,double n){if(!br_map_valid(map))return false;RV a[3]={map,string_value(key),numeric(n)},v=call_builtin(0x51e55a0,3,a);release_value(&v);v=br_map_get(map,key);bool ok=number(v)==n;release_value(&v);return ok;}
 static bool br_progress(bool initialize){

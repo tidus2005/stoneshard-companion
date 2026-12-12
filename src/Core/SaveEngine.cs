@@ -9,6 +9,8 @@ public sealed class SaveTransferException(string message,string localArchive,Exc
     public string LocalArchive {get;}=localArchive;
 }
 
+public sealed record AutoBackupOutcome(SaveResult? Result,string TreeHash,bool Skipped,int Pruned);
+
 // All operations use literal file-system paths and .NET APIs. No shell, module
 // discovery, system installation, game process or current-directory dependency.
 public sealed class SaveEngine
@@ -43,6 +45,43 @@ public sealed class SaveEngine
         try{manager=new(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException e){throw new IOException("另一个存档管理器正在操作，或备份目录无法写入。请等待其完成并检查目录权限。",e);}
         using(manager){return operation==SaveOperation.Restore?Restore(archive??throw new IOException("请选择现有备份。")):Backup(operation==SaveOperation.Latest,operation==SaveOperation.Latest?"Stoneshard-current-state":"Stoneshard-manual").Result;}
+    }
+    public string? ComputeSaveTreeHash()
+    {
+        if(!Directory.Exists(saves))return null;
+        AssertParents(saves);
+        return ReadTree(saves).Hash;
+    }
+    public AutoBackupOutcome BackupAuto(string prefix,string? lastTreeHash=null,int maxAutoArchives=SaveRetention.DefaultMaxArchives)
+    {
+        if(!SaveRetention.IsAutoManagedPrefix(prefix))throw new ArgumentException("仅支持受管理的自动保险备份前缀。",nameof(prefix));
+        if(!Directory.Exists(saves))throw new DirectoryNotFoundException("找不到 Stoneshard 存档目录，请先在游戏中保存一次："+saves);
+        AssertParents(saves);AssertParents(backups);Directory.CreateDirectory(backups);
+        string lockPath=Path.Combine(backups,".manager.lock");AssertOrdinary(lockPath);
+        FileStream manager;
+        try{manager=new(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+        catch(IOException e){throw new IOException("另一个存档管理器正在操作，或备份目录无法写入。请等待其完成并检查目录权限。",e);}
+        using(manager){
+            if(!string.IsNullOrEmpty(lastTreeHash)){
+                try{
+                    var current=ReadTree(saves);
+                    if(string.Equals(current.Hash,lastTreeHash,StringComparison.OrdinalIgnoreCase))
+                        return new(null,current.Hash,true,0);
+                }catch(IOException){}
+            }
+            var (result,tree)=Backup(false,prefix);
+            int pruned=SaveRetention.PruneLocked(backups,maxAutoArchives,result.Archive);
+            return new(result,tree.Hash,false,pruned);
+        }
+    }
+    public SaveResult BackupPreEnchant()
+    {
+        AssertParents(saves);AssertParents(backups);Directory.CreateDirectory(backups);
+        string lockPath=Path.Combine(backups,".manager.lock");AssertOrdinary(lockPath);
+        FileStream manager;
+        try{manager=new(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+        catch(IOException e){throw new IOException("另一个存档管理器正在操作，或备份目录无法写入。请等待其完成并检查目录权限。",e);}
+        using(manager){return Backup(false,SaveRetention.PreEnchantPrefix).Result;}
     }
     public RespecResult Respec(RespecPreview preview)
     {

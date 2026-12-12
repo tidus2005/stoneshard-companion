@@ -24,7 +24,18 @@ internal static class GameCompatibilityChecks
         Check(GameCompatibility.Rejection("0.9.4.25",GameSession.SupportedHash,GameCompatibility.IsolatedDataHash,GameDataRuntime.Native)==null,"existing isolated save namespace retained");
         Check(GameCompatibility.Rejection("0.9.4.25",GameSession.SupportedHash,"unknown",GameDataRuntime.Native)!.Contains("数据包"),"modified native data still rejected");
         Check(GameCompatibility.Rejection("0.9.4.25","unknown","unknown",GameDataRuntime.VirtualMachine)!.Contains("VM"),"VM diagnosis has priority over generic executable mismatch");
+        Check(GameCompatibility.Rejection("0.9.4.25","unknown","unknown",GameDataRuntime.VirtualMachine)!.Contains("beta9425"),"VM diagnosis names beta9425/modbranch and Steam switch");
         Check(GameCompatibility.Rejection("other","unknown",GameCompatibility.SupportedDataHash,GameDataRuntime.Unknown)!.Contains("可执行文件"),"unrecognized executable never injected");
+        var uacDiag=GameCompatibility.ClassifyWin32AccessError("打开游戏进程",5,processElevated:false);
+        Check(uacDiag.Kind==ConnectionIssueKind.ElevationRequired&&uacDiag.ActionHint.Contains("管理员"),"non-elevated error 5 classified as ElevationRequired");
+        var avDiag=GameCompatibility.ClassifyWin32AccessError("打开游戏进程",5,processElevated:true);
+        Check(avDiag.Kind==ConnectionIssueKind.AntivirusOrAccessDenied&&avDiag.ActionHint.Contains("Defender"),"elevated error 5 classified as AntivirusOrAccessDenied");
+        var dllDiag=GameCompatibility.ClassifyWin32AccessError("加载组件",126,processElevated:false,"StoneshardBridge.dll");
+        Check(dllDiag.Kind==ConnectionIssueKind.MissingBridgeDll&&dllDiag.UserMessage.Contains("StoneshardBridge.dll"),"error 126 classified as MissingBridgeDll");
+        var unknownDiag=GameCompatibility.ClassifyWin32AccessError("测试阶段",999,processElevated:false);
+        Check(unknownDiag.Kind==ConnectionIssueKind.Unknown&&unknownDiag.UserMessage.Contains("999"),"unknown Win32 error classified cleanly");
+        Check(LaunchPreflight.IsTempArchivePath(@"C:\Users\Test\AppData\Local\Temp\Temp1_StoneshardCompanion.zip\StoneshardCompanion",@"C:\Users\Test\AppData\Local\Temp"),"temp zip launch detected");
+        Check(!LaunchPreflight.IsTempArchivePath(@"D:\Tools\StoneshardCompanion",@"C:\Users\Test\AppData\Local\Temp"),"normal folder launch passes preflight path check");
         Console.WriteLine($"{checks} game compatibility checks passed; no game or saves accessed.");
     }
 }

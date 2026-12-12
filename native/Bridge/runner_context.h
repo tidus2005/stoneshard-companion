@@ -14,6 +14,12 @@ static bool runner_enter(RunnerContext* saved, bool* entered,
     *entered=true;
     return true;
 }
+static bool runner_enter_alive(RunnerContext* saved, bool* entered,
+                               const volatile unsigned char* running,
+                               void** frame, void** self, void** lookup) {
+    if (!running || !*running) return false;
+    return runner_enter(saved, entered, frame, self, lookup);
+}
 static void runner_leave(RunnerContext* saved) {
     *saved->frame_slot=saved->frame;
     *saved->self_slot=saved->self;

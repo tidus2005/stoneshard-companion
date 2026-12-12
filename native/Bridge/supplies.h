@@ -5,18 +5,27 @@
 // Dispatch via event_perform preserves inherited-event context, unlike calling an
 // inherited object's compiled event directly from a timer.
 static uint64_t next_supply_action;
+#ifndef SAFE_MAP_VALID_DEFINED
+static bool safe_map_valid(RV map){
+    double n=number(map);if(!isfinite(n)||n<0||floor(n)!=n)return false;
+    RV a[2]={map,numeric(1)},v=call_builtin(0x51dfef0,2,a);
+    bool ok=number(v)==1;release_value(&v);return ok;
+}
+#endif
 static double data_number(RV item,const char* key){
     RV map=get_member(item,"data");double result=NAN;
-    if(isfinite(number(map))&&number(map)>=0){
-        RV args[2]={map,string_value(key)};
-        if(number(call_builtin(0x51e3f20,2,args))==1){RV v=call_builtin(0x51e4510,2,args);result=number(v);release_value(&v);}
+    if(safe_map_valid(map)){
+        RV args[2]={map,string_value(key)},exists=call_builtin(0x51e3f20,2,args);
+        if(number(exists)==1){RV v=call_builtin(0x51e4510,2,args);result=number(v);release_value(&v);}
+        release_value(&exists);
     }
     release_value(&map);return result;
 }
 static RV indexed_instance(const char* name,int index){
     RV s=string_value(name),asset=call_builtin(0x5336680,1,&s);
-    if(!isfinite(number(asset))||number(asset)<0)return (RV){.kind=5};
-    RV args[2]={asset,numeric(index)};return instance_from_id(call_builtin(0x51f2980,2,args));
+    if(!isfinite(number(asset))||number(asset)<0){release_value(&asset);return (RV){.kind=5};}
+    RV args[2]={asset,numeric(index)},id=call_builtin(0x51f2980,2,args);
+    RV obj=instance_from_id(id);release_value(&id);release_value(&asset);return obj;
 }
 static bool is_carried(RV item){
     // Inventory objects may exist for a closed chest or trader. Never count those
@@ -48,9 +57,29 @@ static bool supply_can_act(RV player){
     RV state=get_member(player,"state");bool idle=!strcmp(text_value(state),"idle");release_value(&state);
     return idle&&member_number(player,"turn_available")==1&&member_number(player,"movingIsDone")==1&&member_number(player,"is_sleeping")==0;
 }
+#define PLAYER_THREAT_DEFINED
+static bool player_has_threat(RV player){
+    // Unknown legacy threat fields fail closed. Real 0.9.4.25 threat detection
+    // also checks player.in_battle, scr_getAgredMobsCount, and visible hostile o_enemy.
+    if(member_number(player,"is_see_enemy")!=0||member_number(player,"is_damage_taken")!=0||member_number(player,"is_take_injury")!=0)return true;
+    double in_battle=member_number(player,"in_battle");
+    if(isfinite(in_battle)&&in_battle!=0)return true;
+    RV aggro=call_script(0x1adcb30,player,0,NULL);
+    double aggro_n=number(aggro);release_value(&aggro);
+    if(isfinite(aggro_n)&&aggro_n>0)return true;
+    for(int i=0;i<128;i++){
+        RV e=indexed_instance("o_enemy",i);if(!valid_object(e)){release_value(&e);break;}
+        double life=member_number(e,"is_life"),vis=member_number(e,"visible"),ivis=member_number(e,"isVisible");
+        double hostile=member_number(e,"is_player_enemy"),neutral=member_number(e,"is_neutral");
+        release_value(&e);
+        bool seen=vis==1&&(!isfinite(ivis)||ivis==1);
+        bool alive=!isfinite(life)||life==1;
+        if(seen&&alive&&hostile==1&&neutral!=1)return true;
+    }
+    return false;
+}
 static bool supply_safe(RV player){
-    // Unknown threat fields fail closed. Manual actions still use native limits.
-    return supply_can_act(player)&&member_number(player,"is_see_enemy")==0&&member_number(player,"is_damage_taken")==0&&member_number(player,"is_take_injury")==0;
+    return supply_can_act(player)&&!player_has_threat(player);
 }
 static RV pick_water(int* total,bool usable_only){
     RV best={.kind=5};*total=0;double least=INFINITY;

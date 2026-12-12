@@ -27,9 +27,10 @@ static DWORD window_thread;
 static UINT_PTR tick_timer;
 static bool in_callback;
 static bool enter_runner(RunnerContext* saved){
-    // Verified from this build's YYC script prologues and variable_instance_get.
-    return runner_enter(saved,&in_callback,(void**)(game+0x990b720),
-                        (void**)(game+0x990b738),(void**)(game+0x990b740));
+    // Verified from this build's YYC script prologues, variable_instance_get,
+    // and main loop shutdown flag (0x992c3e0 in 0x5232840).
+    return runner_enter_alive(saved,&in_callback,(const volatile unsigned char*)(game+0x992c3e0),
+                              (void**)(game+0x990b720),(void**)(game+0x990b738),(void**)(game+0x990b740));
 }
 static unsigned automation_flags;
 static int forage_phase,forage_count;
@@ -46,6 +47,12 @@ static void set_speed(double fps) {
     RV out={.kind=5},args[2]={numeric(fps),numeric(0)};
     ((Builtin)(game+0x51ec720))(&out,NULL,NULL,2,args);
 }
+#define WALK_DROP_SPEED_DEFINED
+static void walk_drop_speed(void){
+    preferred=1;
+    if(shared)shared->preferred_multiplier=1;
+    if(baseline>0&&speed_owned){set_speed(baseline);speed_owned=false;}
+}
 #include "highlight.h"
 #include "walk_native.h"
 #include "walk.h"
@@ -54,6 +61,8 @@ static void set_speed(double fps) {
 #include "inventory_stow.h"
 #include "live_save.h"
 #include "build_refund.h"
+#include "enchant_catalog.h"
+#include "enchant.h"
 static void reconcile_speed(void){
     DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);
     uint64_t heartbeat=(uint64_t)InterlockedCompareExchange64(&shared->heartbeat,0,0);
@@ -110,7 +119,7 @@ static void on_command(void) {
     processed_seq=seq; // At most once, including rejected commands.
     InterlockedIncrement(&shared->status_seq);refresh_scene();InterlockedIncrement(&shared->status_seq);
     DWORD foreground_pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
-    bool action=(cmd>=CMD_CENTER&&cmd<=CMD_VISOR)||(cmd>=11&&cmd<=13)||(cmd==14&&arg!=0)||cmd==17||cmd==19||cmd==21;
+    bool action=(cmd>=CMD_CENTER&&cmd<=CMD_VISOR)||(cmd>=11&&cmd<=13)||(cmd==14&&arg!=0)||cmd==17||cmd==19||cmd==21||cmd==CMD_ENCHANT_APPLY;
     if(GetTickCount64()>deadline){publish(3,"Request expired");}
     else if(shared->request_window_generation!=shared->window_generation || (action&&shared->request_scene_generation!=shared->scene_generation))publish(9,"Scene or window changed; action cancelled");
     else if(action&&(!shared->scene_ready||action_ui_blocked(cmd,shared->ui_flags)))publish(7,"Native UI or scene blocks actions");
@@ -141,8 +150,10 @@ static void on_command(void) {
     else if(cmd==16){if(arg!=0&&arg!=1)publish(4,"Invalid walk keys state");else{set_walk_keys(arg==1);publish(0,"Walk keys intent synchronized");}}
     else if(cmd==18){if(!isfinite(arg)||floor(arg)!=arg||arg<0||arg>7)publish(4,"Invalid automation flags");else{if(!forage_configure(shared->fodder_selection)){automation_flags=0;publish(4,"Invalid forage rules; automation disabled");return;}if(forage_phase)forage_stop(WALK_MANUAL);forage_reset_targets();forage_inventory_due=0;automation_flags=(unsigned)arg;memcpy(automation_selection,shared->fodder_selection,sizeof(automation_selection));automation_selection[2047]=0;publish(0,"Automation preferences synchronized");}}
     else if(cmd==11){if(arg!=0&&arg!=1)publish(4,"Invalid water mode");else{int result=drink_water(arg==1);publish(result,result?"Water action unavailable or not confirmed":"Water consumed by native action");}}
-    else if(cmd==12){if(arg!=0&&arg!=1&&arg!=2&&arg!=18&&arg!=18)publish(4,"Invalid torch mode");else{int mode=(int)arg;int result=toggle_torch(mode&3,(mode&16)!=0);publish(result,result?"Torch action unavailable or not confirmed":"Torch native action confirmed");}}
+    else if(cmd==12){if(arg!=0&&arg!=1&&arg!=2&&arg!=17&&arg!=18)publish(4,"Invalid torch mode");else{int mode=(int)arg;int result=toggle_torch(mode&3,(mode&16)!=0);publish(result,result?"Torch action unavailable or not confirmed":"Torch native action confirmed");}}
     else if(cmd==22){if(arg!=0&&arg!=1)publish(4,"Invalid combat preview flag");else{shared->combat_enabled=(uint32_t)arg;combat_due=0;publish(0,"Combat preview synchronized");}}
+    else if(cmd==CMD_ENCHANT_READ){enchant_read();publish(0,"Enchant snapshot captured");}
+    else if(cmd==CMD_ENCHANT_APPLY){char payload[256];memcpy(payload,shared->fodder_selection,sizeof(payload)-1);payload[sizeof(payload)-1]=0;const char* error=enchant_apply(payload);publish(error?(enchant_mutated?26:25):0,error?error:"定向附魔完成（已消耗 2 张附魔卷轴）");}
     else publish(2,"Capability not initialized");
     InterlockedExchange(&shared->ack_seq,seq);
 }
@@ -151,10 +162,10 @@ static LRESULT CALLBACK bridge_proc(HWND,UINT,WPARAM,LPARAM);
 static bool bind_window(HWND hwnd){
     WNDPROC next=(WNDPROC)GetWindowLongPtrW(hwnd,GWLP_WNDPROC);
     if(!next||next==bridge_proc)return false;
-    original_proc=next;game_window=hwnd;
+    tick_timer=0x534843;original_proc=next;game_window=hwnd;
+    MemoryBarrier();
     SetLastError(0);
     if(!SetWindowLongPtrW(hwnd,GWLP_WNDPROC,(LONG_PTR)bridge_proc)&&GetLastError())return false;
-    tick_timer=0x534843;
     if(!SetTimer(hwnd,tick_timer,100,NULL)){SetWindowLongPtrW(hwnd,GWLP_WNDPROC,(LONG_PTR)original_proc);return false;}
     processed_seq=InterlockedCompareExchange(&shared->request_seq,0,0);
     shared->game_hwnd=(uint64_t)hwnd;shared->window_generation++;
@@ -240,13 +251,27 @@ __declspec(dllexport) DWORD WINAPI BridgeStart(void* ignored) {
     // Current-build validation is also performed using full SHA256 by the host.
     static const BYTE get_prolog[]={0x40,0x53,0x48,0x83,0xec,0x20,0xc7,0x41,0x0c,0,0,0,0};
     static const BYTE set_prolog[]={0x48,0x83,0xec,0x38,0x48,0x8b,0x4c,0x24,0x60};
-    if(pe->FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64 || pe->OptionalHeader.SizeOfImage!=0xa257000 || memcmp(game+0x51ec6b0,get_prolog,sizeof(get_prolog)) || memcmp(game+0x51ec720,set_prolog,sizeof(set_prolog)))return start_failed(10);
+    static const BYTE coll_prolog[]={0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,0x41,0x56,0x41,0x57};
+    static const BYTE grid_wh_prolog[]={0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0xd9,0x33,0xd2,0x48,0x8b,0x4c,0x24,0x50};
+    static const BYTE grid_get_prolog[]={0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
+    static const BYTE path_ex_prolog[]={0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0xf9,0x33,0xdb,0x89};
+    static const BYTE path_num_prolog[]={0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0xd9,0x33,0xd2,0x48};
+    static const BYTE path_pt_prolog[]={0x48,0x89,0x5c,0x24,0x08,0x56,0x48,0x83,0xec,0x30,0x48,0x8b,0xd9,0x0f,0x29,0x74};
+    static const BYTE aggro_prolog[]={0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xec,0xf8};
+    static const BYTE reroll_prolog[]={0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xec,0x68,0x02,0x00,0x00,0x48};
+    if(pe->FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64 || pe->OptionalHeader.SizeOfImage!=0xa257000 ||
+       memcmp(game+0x51ec6b0,get_prolog,sizeof(get_prolog)) || memcmp(game+0x51ec720,set_prolog,sizeof(set_prolog)) ||
+       memcmp(game+0x51f14f0,coll_prolog,sizeof(coll_prolog)) || memcmp(game+0x51e2340,grid_wh_prolog,sizeof(grid_wh_prolog)) ||
+       memcmp(game+0x51e0e90,grid_wh_prolog,sizeof(grid_wh_prolog)) || memcmp(game+0x51e0c70,grid_get_prolog,sizeof(grid_get_prolog)) ||
+       memcmp(game+0x5335df0,path_ex_prolog,sizeof(path_ex_prolog)) || memcmp(game+0x5335fc0,path_num_prolog,sizeof(path_num_prolog)) ||
+       memcmp(game+0x53360a0,path_pt_prolog,sizeof(path_pt_prolog)) || memcmp(game+0x5336110,path_pt_prolog,sizeof(path_pt_prolog)) ||
+       memcmp(game+0x1adcb30,aggro_prolog,sizeof(aggro_prolog)) || memcmp(game+0xb26c60,reroll_prolog,sizeof(reroll_prolog)))return start_failed(10);
     game_window=NULL;EnumWindows(find_window,0);if(!game_window)return start_failed(11);
     window_thread=GetWindowThreadProcessId(game_window,NULL);
     // Startup can expose a window before the frame manager is initialized.
     // Do not publish a mapping until a valid baseline exists; allow a later retry.
     baseline=get_speed();if(!isfinite(baseline)||baseline<1 || baseline>240)return start_failed(15);
-    wchar_t name[128];swprintf(name,128,L"Local\\StoneshardCompanion.v26.%lu",GetCurrentProcessId());
+    wchar_t name[128];swprintf(name,128,L"Local\\StoneshardCompanion.v27.%lu",GetCurrentProcessId());
     mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,131072,name);
     if(!mapping)return start_failed(12);
     if(GetLastError()==ERROR_ALREADY_EXISTS)return start_failed(13);
@@ -257,10 +282,10 @@ __declspec(dllexport) DWORD WINAPI BridgeStart(void* ignored) {
     shared->magic=BRIDGE_MAGIC;shared->version=BRIDGE_VERSION;shared->pid=GetCurrentProcessId();
     shared->heartbeat=(LONG64)GetTickCount64();shared->game_hwnd=(uint64_t)game_window;
     shared->visor_state=-1;shared->capabilities=1;
+    shared->base_speed=baseline;shared->target_speed=baseline;shared->multiplier=1;
+    snprintf(shared->detail,sizeof(shared->detail),"Engine connected");
     if(!bind_window(game_window))return start_failed(16);
     HMODULE pinned;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,(LPCWSTR)&BridgeStart,&pinned);
-    shared->base_speed=baseline;shared->target_speed=baseline;shared->multiplier=1;
-    snprintf(shared->detail,sizeof(shared->detail),"Engine connected");shared->ready=1;
     return 0;
 }
 BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved){

@@ -5,10 +5,21 @@ using System.Text.Json;
 namespace StoneshardCompanion;
 
 public enum SaveOperation { Backup,Latest,Restore }
+public enum SaveArchiveFilter { All,Manual,Auto,Safety }
 public sealed record SaveArchive(string Path,string Name,DateTime Modified,long Bytes,bool Safety,bool Latest)
 {
+    public bool AutoExitsave=>!Safety&&!Latest&&Name.StartsWith(SaveRetention.AutoExitsavePrefix+"-",StringComparison.OrdinalIgnoreCase);
+    public bool AutoSession=>!Safety&&!Latest&&Name.StartsWith(SaveRetention.AutoSessionPrefix+"-",StringComparison.OrdinalIgnoreCase);
+    public bool Auto=>AutoExitsave||AutoSession;
+    public bool PreEnchant=>!Safety&&!Latest&&Name.StartsWith(SaveRetention.PreEnchantPrefix+"-",StringComparison.OrdinalIgnoreCase);
     public bool Manual=>!Safety&&!Latest&&Name.StartsWith("Stoneshard-manual-",StringComparison.OrdinalIgnoreCase);
-    public string Kind=>Safety?"操作前保险":Latest?"当前状态 latest · 可覆盖":Name.StartsWith("Stoneshard-current-state-",StringComparison.OrdinalIgnoreCase)?"当前状态快照":Name.StartsWith("Stoneshard-manual-",StringComparison.OrdinalIgnoreCase)?"手动保留备份":"旧版快照 · 来源未标注";
+    public bool Matches(SaveArchiveFilter filter)=>filter switch{
+        SaveArchiveFilter.Manual=>Manual||PreEnchant,
+        SaveArchiveFilter.Auto=>Auto,
+        SaveArchiveFilter.Safety=>Safety,
+        _=>true
+    };
+    public string Kind=>Safety?"操作前保险":Latest?"当前状态 latest · 可覆盖":AutoExitsave?"自动保险 · 退出档":AutoSession?"自动保险 · 会话/切档":PreEnchant?"附魔前快照":Name.StartsWith("Stoneshard-current-state-",StringComparison.OrdinalIgnoreCase)?"当前状态快照":Manual?"手动保留备份":"旧版快照 · 来源未标注";
     public string Display=>$"[{Kind}] {Modified:MM-dd HH:mm:ss}  ·  {Bytes/1024.0:0.#} KB  ·  {Name}";
 }
 public static class QuickBackupSelection
@@ -29,9 +40,9 @@ public sealed class SaveManagerService
     public bool Busy {get;private set;}
     public SaveManagerService(string? workerPath=null,string? saveRoot=null,string? backupRoot=null)
     {
-        this.workerPath=workerPath is null?null:Path.GetFullPath(workerPath);
-        SaveRoot=Path.GetFullPath(saveRoot??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StoneShard"));
-        BackupRoot=Path.GetFullPath(backupRoot??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"Stoneshard Save Backups"));
+        this.workerPath=string.IsNullOrWhiteSpace(workerPath)?null:Path.GetFullPath(workerPath);
+        SaveRoot=Path.GetFullPath(string.IsNullOrWhiteSpace(saveRoot)?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StoneShard"):saveRoot);
+        BackupRoot=Path.GetFullPath(string.IsNullOrWhiteSpace(backupRoot)?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"Stoneshard Save Backups"):backupRoot);
     }
     public IReadOnlyList<SaveArchive> List()
     {
@@ -102,6 +113,23 @@ public sealed class SaveManagerService
                 return new(receipt,safety.Archive,archive.Archive,null);
             }catch(Exception e) when(e is IOException or UnauthorizedAccessException){return new(receipt,safety.Archive,null,e.Message);}
         }finally{Busy=false;gate.Release();}
+    }
+    public async Task<AutoBackupOutcome> AutoBackupAsync(string prefix,string? lastTreeHash=null,int maxAutoArchives=SaveRetention.DefaultMaxArchives,IProgress<string>? progress=null,bool skipIfBusy=true,CancellationToken token=default)
+    {
+        if(!await gate.WaitAsync(0,token)){
+            if(skipIfBusy)return new(null,lastTreeHash??"",true,0);
+            throw new InvalidOperationException("存档操作正在进行。");
+        }
+        Busy=true;
+        try{return await Task.Run(()=>new SaveEngine(SaveRoot,BackupRoot,message=>progress?.Report(message)).BackupAuto(prefix,lastTreeHash,maxAutoArchives),token);}
+        finally{Busy=false;gate.Release();}
+    }
+    public async Task<SaveResult> SnapshotPreEnchantAsync(IProgress<string>? progress=null)
+    {
+        if(!await gate.WaitAsync(0))throw new InvalidOperationException("存档操作正在进行。");
+        Busy=true;
+        try{return await Task.Run(()=>new SaveEngine(SaveRoot,BackupRoot,message=>progress?.Report(message)).BackupPreEnchant());}
+        finally{Busy=false;gate.Release();}
     }
     public async Task<SaveResult> RunAsync(SaveOperation operation,string? archive=null,IProgress<string>? progress=null)
     {

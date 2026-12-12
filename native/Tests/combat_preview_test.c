@@ -34,7 +34,20 @@ static double character_stat(const char* key){return NAN;}
 static RV get_global(const char* key){return numeric(selected);}
 static RV object_name(RV obj){return string_value("o_enemy_test");}
 static double builtin_var(uintptr_t addr){return 26;}
-static RV call_builtin(uintptr_t addr,int count,RV* args){return numeric(addr==0x5336680?12:current_id);}
+static RV call_builtin(uintptr_t addr,int count,RV* args){
+    if(addr==0x51f5e70){fprintf(stderr,"FAIL regression: called Function_Add initializer 0x51f5e70\n");exit(2);}
+    if(addr==0x5336680&&count==1)return numeric(12);
+    fprintf(stderr,"FAIL unexpected call_builtin 0x%llx\n",(unsigned long long)addr);exit(3);
+}
+static int collision_calls;
+static RV call_instance_builtin(uintptr_t addr,RV self,int count,RV* args){
+    if(addr!=0x51f14f0||count!=5||!valid_object(self)||number(args[4])!=1){
+        fprintf(stderr,"FAIL expected collision_point 0x51f14f0 with notme=1, got 0x%llx\n",(unsigned long long)addr);
+        exit(4);
+    }
+    collision_calls++;
+    return numeric(current_id);
+}
 static int safe_list_size(RV list){return 0;}
 static RV list_value(RV list,int i){return(RV){.kind=5};}
 static DWORD test_foreground=42;
@@ -56,7 +69,7 @@ static void check(bool yes,const char* message){if(!yes){fprintf(stderr,"FAIL %s
 static void tick(void){combat_due=0;refresh_combat(true,(RV){.kind=6,.ptr=(void*)100});}
 int main(void){
     shared->scene_ready=1;shared->scene_generation=7;shared->combat_enabled=1;shared->heartbeat=GetTickCount64();
-    tick();check(strstr(shared->combat_response,"Test target")!=NULL,"visible target captured");
+    tick();check(collision_calls==1&&strstr(shared->combat_response,"Test target")!=NULL,"visible target captured via real collision_point");
     visible=false;tick();check(!*shared->combat_response,"hidden target clears prior snapshot");visible=true;
     fog=true;tick();check(!*shared->combat_response,"fog clears prior snapshot");fog=false;
     alive=false;tick();check(!*shared->combat_response,"dead target clears prior snapshot");alive=true;

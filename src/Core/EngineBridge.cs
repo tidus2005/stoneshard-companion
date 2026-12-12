@@ -6,7 +6,7 @@ using System.Text;
 
 namespace StoneshardCompanion;
 
-public enum EngineCommand : uint { Refresh=1,Speed=2,Center=3,Player=4,Visor=5,Reset=6,Diagnostic=7,AutoCenter=8,Suspend=9,Inspect=10,Drink=11,Torch=12,Highlight=13,Walk=14,HighlightSet=15,WalkKeysSet=16,Fodder=17,AutomationSet=18,SaveNow=19,BuildRead=20,BuildRefund=21,CombatPreviewSet=22 }
+public enum EngineCommand : uint { Refresh=1,Speed=2,Center=3,Player=4,Visor=5,Reset=6,Diagnostic=7,AutoCenter=8,Suspend=9,Inspect=10,Drink=11,Torch=12,Highlight=13,Walk=14,HighlightSet=15,WalkKeysSet=16,Fodder=17,AutomationSet=18,SaveNow=19,BuildRead=20,BuildRefund=21,CombatPreviewSet=22,EnchantRead=23,EnchantApply=24 }
 public sealed record EngineState(int Error,uint Capabilities,double BaseSpeed,double TargetSpeed,double Multiplier,double CameraX,double CameraY,double CameraWidth,double CameraHeight,double MapWidth,double MapHeight,double PlayerX,double PlayerY,int CameraMode,int VisorState,ulong Samples,string Detail,string Diagnostic,bool AutoCenter,
     bool SceneReady,ulong SceneGeneration,ulong WindowGeneration,double PreferredMultiplier,uint SuspendReasons,uint UiFlags,double Hunger,double Thirst,double Pain,double Intoxication,double GuiWidth,double GuiHeight,uint VitalValid,int HighlightState,int TorchState,int WaterUses,long UpdatedAt,bool Ready)
 {
@@ -36,12 +36,22 @@ public sealed record EngineState(int Error,uint Capabilities,double BaseSpeed,do
     public string WalkStatus => Telemetry.ForagePhase>0?$"途中按配置采集 · {(Telemetry.ForagePhase==1?"前往材料":"采集与制作")} · 点击方向停步":WalkState switch {
         1=>WalkPhase==1?"正在跨入相邻地图 · 点击九宫格停步":$"正在前往{WalkDestinationName(WalkDirection)} · 点击九宫格停步",
         2=>$"已到达{WalkDestinationName(WalkDirection)}",3=>"行走已停止 · 手动接管",4=>"行走已停止 · 敌人或受伤",5=>"行走已停止 · 原版面板打开",
-        6=>"地图变化或加载 · 本次行走结束",7=>"寻路中断、目标或出口不可达",8=>"行走已停止 · 游戏在后台",9=>"行走已停止 · 长时间无进展",_=>"九宫格选择地图目标 · 方向键模式沿人物行列行走"
+        6=>"地图变化或加载 · 本次行走结束",7=>"寻路中断、目标或出口不可达",8=>"行走已停止 · 游戏在后台",9=>"行走已停止 · 长时间无进展",
+        10=>"行走已停止 · 检测到深水/海域，已自动停步",11=>"行走已停止 · 生命下降/受到伤害，已紧急停步",_=>"九宫格选择地图目标 · 方向键模式沿人物行列行走"
+    };
+    public bool IsHazardWalkStop => WalkState is 4 or 10 or 11;
+    public string? WalkHazardAlert => WalkState switch {
+        10=>"⚠ 检测到深水/海域，已自动停步！",
+        11=>"⚠ 生命下降/受到伤害，已紧急停步！",
+        4=>"⚠ 发现敌对威胁，已紧急停步！",
+        _=>null
     };
 }
 
 public sealed class EngineBridge : IDisposable
 {
+    public const uint BridgeVersion=27;
+    public const int MappingSize=131072;
     private readonly MemoryMappedFile mapping;
     private readonly MemoryMappedViewAccessor view;
     private readonly SemaphoreSlim commands=new(1,1);
@@ -52,8 +62,8 @@ public sealed class EngineBridge : IDisposable
     public GameSession Session {get;}
     private EngineBridge(GameSession session,MemoryMappedFile map,FileStream ownership)
     {
-        Session=session;mapping=map;lease=ownership;view=map.CreateViewAccessor(0,131072);
-        if(view.ReadUInt32(0)!=Native.Magic || view.ReadUInt32(4)!=26 || view.ReadInt32(8)!=session.Pid || view.ReadInt64(16)!=session.Started){view.Dispose();throw new InvalidDataException("游戏连接校验失败。");}
+        Session=session;mapping=map;lease=ownership;view=map.CreateViewAccessor(0,MappingSize);
+        if(view.ReadUInt32(0)!=Native.Magic || view.ReadUInt32(4)!=BridgeVersion || view.ReadInt32(8)!=session.Pid || view.ReadInt64(16)!=session.Started){view.Dispose();throw new InvalidDataException("游戏连接校验失败。");}
         sequence=view.ReadInt32(32);
         Heartbeat();heartbeat=new Timer(_=>{try{Heartbeat();}catch(ObjectDisposedException){}},null,200,200);
     }
@@ -66,8 +76,8 @@ public sealed class EngineBridge : IDisposable
         catch(IOException){throw new IOException("另一个控制器正在连接此游戏，请先关闭它。");}
         try{
         await session.ValidateAsync(token);
-        string name=$"Local\\StoneshardCompanion.v26.{session.Pid}";
-        foreach(int version in Enumerable.Range(1,25))try{using var old=MemoryMappedFile.OpenExisting($"Local\\StoneshardCompanion.v{version}.{session.Pid}",MemoryMappedFileRights.Read);throw new NotSupportedException("游戏仍加载旧版助手组件，请在方便时正常退出游戏并重新启动一次。");}catch(FileNotFoundException){}
+        string name=$"Local\\StoneshardCompanion.v{BridgeVersion}.{session.Pid}";
+        foreach(int version in Enumerable.Range(1,(int)BridgeVersion-1))try{using var old=MemoryMappedFile.OpenExisting($"Local\\StoneshardCompanion.v{version}.{session.Pid}",MemoryMappedFileRights.Read);throw new NotSupportedException("游戏仍加载旧版助手组件，请在方便时正常退出游戏并重新启动一次。");}catch(FileNotFoundException){}
         MemoryMappedFile? map=null;
         try{map=MemoryMappedFile.OpenExisting(name,MemoryMappedFileRights.ReadWrite);}catch(FileNotFoundException){}
         if(map is null)
@@ -120,12 +130,12 @@ public sealed class EngineBridge : IDisposable
                 if(view.ReadUInt32(12)!=1)throw new IOException("游戏已断开。");
                 window=(nint)view.ReadUInt64(168);Native.GetWindowThreadProcessId(window,out var pid);
                 if(!Native.IsWindow(window)||pid!=Session.Pid)throw new IOException("游戏窗口正在恢复。");
-                if(command is EngineCommand.Fodder or EngineCommand.AutomationSet or EngineCommand.BuildRefund){var data=Encoding.UTF8.GetBytes(payload??"");if(data.Length>=2048)throw new ArgumentException("材料选择过多");view.WriteArray(61312,new byte[2048],0,2048);view.WriteArray(61312,data,0,data.Length);}
+                if(command is EngineCommand.Fodder or EngineCommand.AutomationSet or EngineCommand.BuildRefund or EngineCommand.EnchantApply){var data=Encoding.UTF8.GetBytes(payload??"");if(data.Length>=2048)throw new ArgumentException("材料选择过多");view.WriteArray(61312,new byte[2048],0,2048);view.WriteArray(61312,data,0,data.Length);}
                 view.Write(36,(uint)command);view.Write(40,argument);view.Write(48,Environment.TickCount64+1500);
                 view.Write(3880,view.ReadUInt64(3784));view.Write(3888,view.ReadUInt64(3776));
                 seq=++sequence;Thread.MemoryBarrier();view.Write(32,seq);
             }
-            if(!Native.PostMessage(window,Native.Message,Native.Magic,0))throw new Win32Exception(Marshal.GetLastWin32Error());
+            if(!Native.PostMessage(window,Native.Message,Native.Magic,0))throw ClassifiedWin32("向游戏窗口发送指令",Marshal.GetLastWin32Error());
             var sw=Stopwatch.StartNew();
             while(sw.ElapsedMilliseconds<1800){
                 token.ThrowIfCancellationRequested();
@@ -136,48 +146,63 @@ public sealed class EngineBridge : IDisposable
         }
         finally{commands.Release();}
     }
+    private static Win32Exception ClassifiedWin32(string stage,int error,string? library=null)
+    {
+        var diag=GameCompatibility.ClassifyWin32AccessError(stage,error,GameSession.IsCurrentProcessElevated(),library);
+        return new Win32Exception(error,diag.UserMessage+"\n"+diag.ActionHint);
+    }
+    private static ProcessModule[] ReadModules(Process process,string stage,string library)
+    {
+        try{return process.Modules.Cast<ProcessModule>().ToArray();}
+        catch(Win32Exception e){throw ClassifiedWin32(stage,e.NativeErrorCode,library);}
+    }
     private static void LoadBridge(GameSession session,string library)
     {
-        if(!File.Exists(library))throw new FileNotFoundException("缺少游戏连接组件。",library);
+        if(!File.Exists(library)){
+            var missing=GameCompatibility.ClassifyWin32AccessError("查找连接组件",2,GameSession.IsCurrentProcessElevated(),library);
+            throw new FileNotFoundException(missing.UserMessage+"\n"+missing.ActionHint,library);
+        }
         using var process=Process.GetProcessById(session.Pid);
         var handle=Native.OpenProcess(0x043A,false,session.Pid);
-        if(handle==0)throw new Win32Exception(Marshal.GetLastWin32Error(),"无法访问游戏进程，请确认工具与游戏的权限一致。");
+        if(handle==0)throw ClassifiedWin32("打开游戏进程",Marshal.GetLastWin32Error(),library);
         nint path=0;bool pathSafeToFree=true;
         try
         {
-            var module=process.Modules.Cast<ProcessModule>().FirstOrDefault(m=>string.Equals(m.FileName,library,StringComparison.OrdinalIgnoreCase));
+            var remoteModules=ReadModules(process,"枚举游戏进程模块",library);
+            var module=remoteModules.FirstOrDefault(m=>string.Equals(m.FileName,library,StringComparison.OrdinalIgnoreCase));
             if(module is null)
             {
                 var bytes=Encoding.Unicode.GetBytes(library+"\0");
                 path=Native.VirtualAllocEx(handle,0,(nuint)bytes.Length,0x3000,4);
-                if(path==0 || !Native.WriteProcessMemory(handle,path,bytes,(nuint)bytes.Length,out var written) || written!=(nuint)bytes.Length)throw new Win32Exception(Marshal.GetLastWin32Error());
+                if(path==0)throw ClassifiedWin32("申请远程内存",Marshal.GetLastWin32Error(),library);
+                if(!Native.WriteProcessMemory(handle,path,bytes,(nuint)bytes.Length,out var written) || written!=(nuint)bytes.Length)throw ClassifiedWin32("写入组件路径",Marshal.GetLastWin32Error(),library);
                 var localLoad=Native.GetProcAddress(Native.GetModuleHandle("kernel32.dll"),"LoadLibraryW");
                 using var own=Process.GetCurrentProcess();
-                var owner=own.Modules.Cast<ProcessModule>().Single(m=>localLoad>=m.BaseAddress && localLoad<m.BaseAddress+m.ModuleMemorySize);
-                var remoteOwner=process.Modules.Cast<ProcessModule>().Single(m=>string.Equals(m.ModuleName,owner.ModuleName,StringComparison.OrdinalIgnoreCase));
-                try{RunThread(handle,remoteOwner.BaseAddress+(localLoad-owner.BaseAddress),path);}catch(TimeoutException){pathSafeToFree=false;throw;}
+                var owner=ReadModules(own,"检查本进程模块",library).Single(m=>localLoad>=m.BaseAddress && localLoad<m.BaseAddress+m.ModuleMemorySize);
+                var remoteOwner=remoteModules.Single(m=>string.Equals(m.ModuleName,owner.ModuleName,StringComparison.OrdinalIgnoreCase));
+                try{RunThread(handle,remoteOwner.BaseAddress+(localLoad-owner.BaseAddress),path,"远程加载连接组件",library);}catch(TimeoutException){pathSafeToFree=false;throw;}
                 process.Refresh();
-                module=process.Modules.Cast<ProcessModule>().FirstOrDefault(m=>string.Equals(m.FileName,library,StringComparison.OrdinalIgnoreCase));
-                if(module is null)throw new IOException("游戏未加载连接组件。");
+                module=ReadModules(process,"确认游戏已加载连接组件",library).FirstOrDefault(m=>string.Equals(m.FileName,library,StringComparison.OrdinalIgnoreCase));
+                if(module is null)throw new IOException("游戏未加载连接组件（可能被 Windows Defender / 360 / 火绒拦截，或组件文件不完整）。请检查安全软件拦截记录，将助手完整目录加入信任区后重试。");
             }
             var local=Native.LoadLibraryEx(library,0,1); // DONT_RESOLVE_DLL_REFERENCES: inspect export only.
-            if(local==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+            if(local==0)throw ClassifiedWin32("校验连接组件导出",Marshal.GetLastWin32Error(),library);
             try{
                 var export=Native.GetProcAddress(local,"BridgeStart");if(export==0)throw new IOException("游戏组件版本不正确。");
-                uint result=RunThread(handle,module.BaseAddress+(export-local),0);
+                uint result=RunThread(handle,module.BaseAddress+(export-local),0,"启动游戏连接组件",library);
                 if(result==15)throw new IOException("游戏引擎正在初始化，稍后自动连接。");
                 if(result!=0)throw new IOException($"游戏连接检查失败（{result}），未启用功能。");
             }finally{Native.FreeLibrary(local);}
         }
         finally{if(path!=0&&pathSafeToFree)Native.VirtualFreeEx(handle,path,0,0x8000);Native.CloseHandle(handle);}
     }
-    private static uint RunThread(nint process,nint start,nint arg)
+    private static uint RunThread(nint process,nint start,nint arg,string stage,string library)
     {
         var thread=Native.CreateRemoteThread(process,0,0,start,arg,0,0);
-        if(thread==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+        if(thread==0)throw ClassifiedWin32(stage,Marshal.GetLastWin32Error(),library);
         try{
             if(Native.WaitForSingleObject(thread,10000)!=0)throw new TimeoutException("游戏组件加载未完成，请勿重复连接。");
-            if(!Native.GetExitCodeThread(thread,out var code))throw new Win32Exception(Marshal.GetLastWin32Error());return code;
+            if(!Native.GetExitCodeThread(thread,out var code))throw ClassifiedWin32(stage+"读取返回码",Marshal.GetLastWin32Error(),library);return code;
         }finally{Native.CloseHandle(thread);}
     }
     public void Dispose(){lock(view){if(disposed)return;disposed=true;heartbeat.Dispose();try{view.Write(24,0L);}finally{view.Dispose();mapping.Dispose();lease.Dispose();}}}

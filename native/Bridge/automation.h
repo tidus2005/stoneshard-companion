@@ -76,6 +76,9 @@ static bool forage_approach(RV player){
     for(int n=0;n<8;n++){int i=1+(first-1+n)%8;WalkCandidate c=center_candidate(i);
         double tx=floor(x/26)*26+13+c.dx*26,ty=floor(y/26)*26+13+c.dy*26;
         if(tx<39||ty<39||tx>shared->map_w-39||ty>shared->map_h-39)continue;
+#ifdef WALK_WATER_DEFINED
+        if(native_cell_is_deep_water(tx,ty))continue;
+#endif
         if((fabs(px-tx)<2&&fabs(py-ty)<2)||native_center_reachable(player,tx,ty)){
             forage_x=tx;forage_y=ty;forage_phase=1;forage_move_pending=true;forage_scan_due=GetTickCount64();
             forage_last_x=px;forage_last_y=py;forage_path_tries=0;forage_path_due=GetTickCount64()+700;
@@ -107,6 +110,10 @@ static bool reconcile_forage(uint32_t reasons){
     RV player=find_instance("o_player");
     if(!valid_object(player)||member_number(player,"id")!=walk_player_id||walk_threat(player)){
         release_value(&player);if(forage_phase){forage_stop(WALK_THREAT);return true;}return false;}
+#ifdef WALK_HAZARD_DEFINED
+    int hazard=walk_hazard(player);
+    if(hazard){release_value(&player);if(forage_phase){forage_stop(hazard);return true;}finish_walk(hazard,true);return true;}
+#endif
     uint64_t now=GetTickCount64();double px=member_number(player,"x"),py=member_number(player,"y");
     // Discover newly visible neighbours during the detour too, not just after
     // dispatching the original route. Native visibility remains mandatory.
@@ -138,8 +145,15 @@ static bool reconcile_forage(uint32_t reasons){
         if(forage_phase==1&&forage_move_pending){
             if(now<forage_scan_due){release_value(&player);return true;}
             RV args[2]={numeric(forage_x),numeric(forage_y)},out=call_script(0x1805180,player,2,args);release_value(&out);
-            forage_move_pending=false;forage_path_tries++;forage_path_due=now+700;release_value(&player);return true;
+            forage_move_pending=false;forage_path_tries++;forage_path_due=now+700;
+#ifdef WALK_WATER_DEFINED
+            if(native_path_enters_deep_water(player)){release_value(&player);forage_stop(WALK_WATER);return true;}
+#endif
+            release_value(&player);return true;
         }
+#ifdef WALK_WATER_DEFINED
+        if(forage_phase==1&&native_path_enters_deep_water(player)){release_value(&player);forage_stop(WALK_WATER);return true;}
+#endif
         if(forage_phase==1&&(fabs(px-forage_last_x)>1||fabs(py-forage_last_y)>1)){
             forage_last_x=px;forage_last_y=py;forage_path_due=now+700;
         }

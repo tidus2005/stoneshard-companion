@@ -10,8 +10,10 @@ typedef struct RV {union{double real;void* ptr;int64_t integer;};uint32_t flags;
 typedef RV* (*GameScript)(void*,void*,RV*,int,RV**);
 static SharedState storage,*shared=&storage;
 static bool test_modifiers_down;
-static bool highlight_applied,idle=true,enemy=false,damage=false,injury=false,can_act=true,valid=true;
-static double px=500,py=500,path=-1,player_id=100;
+static bool highlight_applied,idle=true,enemy=false,damage=false,injury=false,in_battle=false,can_act=true,valid=true;
+static double px=500,py=500,path=-1,player_id=100,player_hp=100,player_mp=100,player_ground=1;
+static bool deep_water_target=false,deep_water_player=false,path_has_deep_water=false;
+static int speed_drops;
 static double sent_x,sent_y;
 static int move_calls,stop_calls,draw_calls,passed;
 static uint64_t test_now=10000;
@@ -24,6 +26,10 @@ static double member_number(RV r,const char* key){
     if(!strcmp(key,"x"))return px;if(!strcmp(key,"y"))return py;
     if(!strcmp(key,"path"))return path;if(!strcmp(key,"movingIsDone"))return idle;
     if(!strcmp(key,"is_see_enemy"))return enemy;
+    if(!strcmp(key,"in_battle"))return in_battle?1:0;
+    if(!strcmp(key,"HP"))return player_hp;
+    if(!strcmp(key,"MP"))return player_mp;
+    if(!strcmp(key,"isGround"))return player_ground;
     if(!strcmp(key,"is_damage_taken"))return damage;if(!strcmp(key,"is_take_injury"))return injury;
     return NAN;
 }
@@ -54,10 +60,18 @@ static bool native_exit_target(int direction,double x,double y,double* tx,double
 static bool native_center_reachable(RV player,double x,double y){center_queries++;return (x-1183)*(x-1183)+(y-1183)*(y-1183)>=center_min_distance;}
 static double click_x,click_y; static void native_cancel_exit_click(void){} static bool native_pump_exit_click(void){return true;}
 static bool click_ok=true; static bool native_click_exit(RV player,int direction){if(!click_ok)return false;int d=direction>=11?direction-10:direction;click_x=px+(d==3?-26:d==4?26:0);click_y=py+(d==1?-26:d==2?26:0);exit_calls++;return true;}
+#define WALK_DROP_SPEED_DEFINED
+static void walk_drop_speed(void){speed_drops++;}
+#define WALK_WATER_DEFINED
+static bool native_cell_is_deep_water(double x,double y){
+    if(deep_water_player&&fabs(x-px)<2&&fabs(y-py)<2)return true;
+    return deep_water_target&&!(fabs(x-px)<2&&fabs(y-py)<2);
+}
+static bool native_path_enters_deep_water(RV player){(void)player;return path_has_deep_water;}
 #include "../Bridge/highlight.h"
 #include "../Bridge/walk.h"
 static void check(bool ok,const char* name){if(!ok){fprintf(stderr,"FAIL %s\n",name);exit(1);}printf("PASS %s\n",name);passed++;}
-static void reset(void){memset(shared,0,sizeof(*shared));shared->ready=shared->scene_ready=1;shared->scene_generation=2;shared->window_generation=1;shared->map_w=shared->map_h=2340;shared->player_x=px=500;shared->player_y=py=500;idle=valid=can_act=true;enemy=damage=injury=false;player_id=100;path=-1;move_calls=stop_calls=0;test_now=10000;walk_dispatch_pending=test_modifiers_down=false;click_ok=true;exit_exists=true;exit_inset=center_min_distance=0;exit_calls=center_queries=0;}
+static void reset(void){memset(shared,0,sizeof(*shared));shared->ready=shared->scene_ready=1;shared->scene_generation=2;shared->window_generation=1;shared->map_w=shared->map_h=2340;shared->player_x=px=500;shared->player_y=py=500;idle=valid=can_act=true;enemy=damage=injury=in_battle=false;player_hp=100;player_mp=100;player_ground=1;deep_water_target=deep_water_player=path_has_deep_water=false;speed_drops=0;player_id=100;path=-1;move_calls=stop_calls=0;test_now=10000;walk_dispatch_pending=test_modifiers_down=false;click_ok=true;exit_exists=true;exit_inset=center_min_distance=0;exit_calls=center_queries=0;}
 static int begin(int d){int result=start_walk(d);test_now+=(shared->walk_phase==1?650:200);reconcile_walk(0);return result;}
 int main(void){
     double mx,my;
@@ -269,5 +283,22 @@ int main(void){
         check(walk_held_keys==0,"key up clears chord state");
     }
     for(int i=1;i<9;i++){WalkCandidate c=center_candidate(i);check(abs(c.dx)<=1&&abs(c.dy)<=1&&(c.dx||c.dy),"first clockwise ring contains adjacent cells only");}
+    // Water, sea, drowning, damage watchdog, real threat & speed drop checks
+    reset();deep_water_target=true;check(start_walk(4)==7&&shared->walk_state==WALK_WATER&&speed_drops==1&&move_calls==0,"coastal deep water destination stops immediately with WALK_WATER and drops speed");
+    reset();set_walk_keys(true);deep_water_target=true;
+    check(handle_walk_key(VK_RIGHT,false,false,true,true)&&shared->walk_state==WALK_WATER&&move_calls==0,"arrow key preserves WALK_WATER reason when destination is deep water");
+    reset();path_has_deep_water=true;begin(4);
+    check(shared->walk_state==WALK_WATER&&stop_calls==1&&speed_drops==1,"path entering deep water cancels immediately after dispatch and drops speed");
+    reset();begin(1);idle=false;path=5;player_ground=-1;reconcile_walk(0);
+    check(shared->walk_state==WALK_WATER&&stop_calls==1&&speed_drops==1,"stepping onto deep water (isGround < 0) aborts with WALK_WATER and drops speed");
+    reset();begin(1);idle=false;path=5;player_hp=110;reconcile_walk(0);check(shared->walk_state==WALK_ACTIVE,"HP regen updates baseline without stopping");
+    player_hp=105;reconcile_walk(0);
+    check(shared->walk_state==WALK_DAMAGE&&stop_calls==1&&speed_drops==1,"HP drop aborts with WALK_DAMAGE and drops speed");
+    reset();begin(1);idle=false;path=5;player_ground=1;player_mp=80;reconcile_walk(0);
+    check(shared->walk_state==WALK_ACTIVE,"dry-land MP drain does not false-trigger WALK_WATER");
+    reset();begin(1);idle=false;path=5;player_ground=0;player_mp=92;reconcile_walk(0);
+    check(shared->walk_state==WALK_WATER&&stop_calls==1&&speed_drops==1,"swimming MP drain (isGround <= 0 && MP drop > 5) aborts with WALK_WATER");
+    reset();begin(1);idle=false;path=5;in_battle=true;reconcile_walk(0);
+    check(shared->walk_state==WALK_THREAT&&stop_calls==1&&speed_drops==1,"in_battle stops walk with WALK_THREAT and drops speed even when is_see_enemy is 0");
     printf("%d native interaction checks passed. No game accessed.\n",passed);return 0;
 }

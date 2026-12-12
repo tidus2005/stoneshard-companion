@@ -23,5 +23,15 @@ int main(void){
     check(runner_enter(&saved,&entered,&frame,&self,&lookup));
     runner_leave(&saved);
     check(!entered&&self==&original_self&&lookup==&original_lookup);
-    printf("%d runner-context checks passed; nested game scripts deferred, implicit lookup restored. No game accessed.\n",checks);
+    // Runner shutdown flag (game+0x992c3e0 == 0) must block callback entry cleanly.
+    unsigned char running=0;
+    check(!runner_enter_alive(&saved,&entered,&running,&frame,&self,&lookup));
+    check(!entered&&self==&original_self&&lookup==&original_lookup);
+    check(!runner_enter_alive(&saved,&entered,NULL,&frame,&self,&lookup));
+    running=1;
+    check(runner_enter_alive(&saved,&entered,&running,&frame,&self,&lookup));
+    check(entered);
+    runner_leave(&saved);
+    check(!entered&&self==&original_self&&lookup==&original_lookup);
+    printf("%d runner-context checks passed; nested game scripts deferred, shutdown gated, implicit lookup restored. No game accessed.\n",checks);
 }

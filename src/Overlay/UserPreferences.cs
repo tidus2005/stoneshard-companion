@@ -39,6 +39,11 @@ public sealed class UserPreferences
     public Dictionary<string,ForageRule> ForageRules {get;set;}=ForagePolicy.Normalize(null);
     public Dictionary<string,string> KnownFodderMaterials {get;set;}=[];
     public bool AutoWalkKeys {get;set;}
+    public bool AutoBackupEnabled {get;set;}=true;
+    public int AutoBackupKeepCount {get;set;}=SaveRetention.DefaultMaxArchives;
+    public int UnsavedReminderMinutes {get;set;}=20;
+    public int AutoLiveSaveMinutes {get;set;}=0;
+    public bool DangerAlertSound {get;set;}=true;
     public string? BackupFolder {get;set;}
     public string? QuickRestoreArchive {get;set;}
     public double DrinkThreshold {get;set;}=25;
@@ -76,6 +81,9 @@ public sealed class UserPreferences
             if(!double.IsFinite(p.StatsX)||!double.IsFinite(p.StatsY))p.StatsPlaced=false;
             p.LastSpeed=Math.Clamp(p.LastSpeed,1,4);p.Scale=Math.Clamp(p.Scale,.75,1.35);p.BottomOffset=Math.Clamp(p.BottomOffset,-60,180);
             p.DrinkThreshold=double.IsFinite(p.DrinkThreshold)?Math.Clamp(p.DrinkThreshold,10,80):25;
+            p.AutoBackupKeepCount=SaveRetention.ClampLimit(p.AutoBackupKeepCount);
+            p.UnsavedReminderMinutes=p.UnsavedReminderMinutes<=0?0:Math.Clamp(p.UnsavedReminderMinutes,5,180);
+            p.AutoLiveSaveMinutes=p.AutoLiveSaveMinutes<=0?0:Math.Clamp(p.AutoLiveSaveMinutes,5,180);
             p.JourneyChecklist=(p.JourneyChecklist??DefaultJourneyChecklist)[..Math.Min((p.JourneyChecklist??DefaultJourneyChecklist).Length,4000)];
             if(!double.IsFinite(p.HudX)||!double.IsFinite(p.HudY)||!double.IsFinite(p.HudWidth)||!double.IsFinite(p.HudHeight))p.HasHudPlacement=false;
             if(p.BackupFolder is not null){try{p.BackupFolder=Path.IsPathFullyQualified(p.BackupFolder)?Path.GetFullPath(p.BackupFolder):null;}catch(ArgumentException){p.BackupFolder=null;}}

@@ -1,4 +1,4 @@
-param([switch]$Publish,[string]$OutputRoot)
+﻿param([switch]$Publish,[string]$OutputRoot)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location -LiteralPath $projectRoot
@@ -34,7 +34,28 @@ try {
         $releaseFolder = Join-Path $projectRoot "artifacts\release\StoneshardCompanion-$version"
         dotnet publish src\Overlay\StoneshardCompanion.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o $releaseFolder --nologo
         if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
-        [IO.File]::WriteAllText((Join-Path $releaseFolder 'Start.cmd'), "@echo off`r`nstart `"`" `"%~dp0StoneshardCompanion.exe`"`r`n", [Text.Encoding]::ASCII)
+        $startCmd = @"
+@echo off
+chcp 65001 >nul
+setlocal
+if not exist "%~dp0StoneshardBridge.dll" (
+    echo.
+    echo [晶石助手] 缺少游戏连接组件：StoneshardBridge.dll
+    echo.
+    echo 常见原因：
+    echo   1. 直接在压缩包内双击运行，未先“全部解压缩”到本地文件夹；
+    echo   2. 仅复制了主程序，未保留同目录的 StoneshardBridge.dll；
+    echo   3. 安全软件（Windows Defender / 360 / 火绒）误隔离了 StoneshardBridge.dll。
+    echo.
+    echo 解决方法：请先右键压缩包“全部解压缩”到普通文件夹（例如 D:\StoneshardCompanion），
+    echo 并将该目录加入安全软件信任区后再双击 Start.cmd。
+    echo.
+    pause
+    exit /b 1
+)
+start "" "%~dp0StoneshardCompanion.exe"
+"@
+        [IO.File]::WriteAllText((Join-Path $releaseFolder 'Start.cmd'), ($startCmd -replace "`r?`n", "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
         Copy-Item -LiteralPath 'docs\使用说明.md' -Destination (Join-Path $releaseFolder '使用说明.md')
         foreach ($notice in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
             Copy-Item -LiteralPath $notice -Destination (Join-Path $releaseFolder $notice)

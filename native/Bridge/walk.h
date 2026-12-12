@@ -2,9 +2,17 @@
 // Cardinal grid and keyboard journeys cross once; center and corners
 // stop at their target. Never retry an interrupted route or chain maps.
 enum { WALK_NONE=0,WALK_ACTIVE=1,WALK_ARRIVED=2,WALK_MANUAL=3,WALK_THREAT=4,
-       WALK_UI=5,WALK_SCENE=6,WALK_BLOCKED=7,WALK_BACKGROUND=8,WALK_TIMEOUT=9 };
+       WALK_UI=5,WALK_SCENE=6,WALK_BLOCKED=7,WALK_BACKGROUND=8,WALK_TIMEOUT=9,
+       WALK_WATER=10,WALK_DAMAGE=11 };
 static uint64_t walk_scene,walk_window,walk_started,walk_progress;
-static double walk_player_id,walk_last_x,walk_last_y;
+static double walk_player_id,walk_last_x,walk_last_y,walk_last_hp,walk_last_mp;
+#ifndef WALK_DROP_SPEED_DEFINED
+static void walk_drop_speed(void){}
+#endif
+#ifndef WALK_WATER_DEFINED
+static bool native_cell_is_deep_water(double x,double y){(void)x;(void)y;return false;}
+static bool native_path_enters_deep_water(RV player){(void)player;return false;}
+#endif
 static bool walk_dispatch_pending;
 static bool walk_exit_activated,walk_center_resolved;
 typedef struct WalkCandidate {int dx,dy,distance;double from_player;} WalkCandidate;
@@ -70,7 +78,29 @@ static bool walk_destination(int direction,double* x,double* y){
     return true;
 }
 static bool walk_threat(RV player){
-    return member_number(player,"is_see_enemy")!=0||member_number(player,"is_damage_taken")!=0||member_number(player,"is_take_injury")!=0;
+#ifdef PLAYER_THREAT_DEFINED
+    return player_has_threat(player);
+#else
+    if(member_number(player,"is_see_enemy")!=0||member_number(player,"is_damage_taken")!=0||member_number(player,"is_take_injury")!=0)return true;
+    double in_battle=member_number(player,"in_battle");
+    return isfinite(in_battle)&&in_battle!=0;
+#endif
+}
+#define WALK_HAZARD_DEFINED
+static int walk_hazard(RV player){
+    double hp=member_number(player,"HP"),mp=member_number(player,"MP");
+    double ground=member_number(player,"isGround");
+    double px=member_number(player,"x"),py=member_number(player,"y");
+    if(isfinite(hp)){
+        if(isfinite(walk_last_hp)&&hp<walk_last_hp-0.01)return WALK_DAMAGE;
+        if(!isfinite(walk_last_hp)||hp>walk_last_hp)walk_last_hp=hp;
+    }
+    if((isfinite(ground)&&ground<0)||native_cell_is_deep_water(px,py))return WALK_WATER;
+    if(isfinite(mp)){
+        if(isfinite(ground)&&ground<=0&&isfinite(walk_last_mp)&&mp<walk_last_mp-5.0)return WALK_WATER;
+        if(!isfinite(walk_last_mp)||mp>walk_last_mp)walk_last_mp=mp;
+    }
+    return 0;
 }
 static int walk_cardinal(int direction){return direction>=16&&direction<=19?walk_diagonal_exit:direction>=11&&direction<=14?direction-10:direction>=1&&direction<=4?direction:0;}
 static bool walk_border_cell(int direction,double px,double py){
@@ -112,6 +142,7 @@ static void finish_walk(int reason,bool stop_native){
         release_value(&player);
     }
     native_cancel_exit_click();shared->walk_state=reason;walk_dispatch_pending=false;
+    if(reason==WALK_THREAT||reason==WALK_WATER||reason==WALK_DAMAGE)walk_drop_speed();
 }
 static int start_walk(int direction){
     if(direction==0){finish_walk(WALK_MANUAL,true);return 0;}
@@ -121,6 +152,10 @@ static int start_walk(int direction){
     if(shared->walk_state==WALK_ACTIVE)return 7;
     RV player=find_instance("o_player");
     if(!valid_object(player)||!walk_safe(player)){release_value(&player);return 7;}
+    double ground=member_number(player,"isGround"),px=member_number(player,"x"),py=member_number(player,"y");
+    if((isfinite(ground)&&ground<0)||native_cell_is_deep_water(px,py)||(direction!=5&&native_cell_is_deep_water(x,y))){
+        shared->walk_state=WALK_WATER;walk_drop_speed();release_value(&player);return 7;
+    }
     shared->walk_direction=direction;shared->walk_x=x;shared->walk_y=y;shared->walk_phase=exit?1:0;
     walk_exit_activated=false;walk_center_resolved=false;
     if(direction==5)prepare_center(x,y);
@@ -130,6 +165,7 @@ static int start_walk(int direction){
     }
     walk_player_id=member_number(player,"id");walk_scene=shared->scene_generation;walk_window=shared->window_generation;
     walk_started=walk_progress=GetTickCount64();walk_last_x=shared->player_x;walk_last_y=shared->player_y;
+    walk_last_hp=member_number(player,"HP");walk_last_mp=member_number(player,"MP");
     // Global hotkeys arrive while Ctrl/Alt are still held. Dispatch after release
     // so native movement sees the same conditions as an ordinary ground click.
     walk_dispatch_pending=true;
@@ -161,6 +197,8 @@ static void reconcile_walk(uint32_t reasons){
     RV player=find_instance("o_player");
     if(!valid_object(player)||member_number(player,"id")!=walk_player_id){release_value(&player);finish_walk(WALK_SCENE,false);return;}
     if(walk_threat(player)){release_value(&player);finish_walk(WALK_THREAT,true);return;}
+    int hazard=walk_hazard(player);
+    if(hazard){release_value(&player);finish_walk(hazard,true);return;}
     if(!native_pump_exit_click()){release_value(&player);finish_walk(WALK_MANUAL,false);return;}
     if(walk_dispatch_pending){
         uint64_t elapsed=GetTickCount64()-walk_started;
@@ -185,18 +223,24 @@ static void reconcile_walk(uint32_t reasons){
         if(shared->walk_phase==1){
             double tx,ty,px=member_number(player,"x"),py=member_number(player,"y");
             if(!walk_border_cell(shared->walk_direction,px,py)&&!native_exit_target(shared->walk_direction,px,py,&tx,&ty)){release_value(&player);finish_walk(WALK_BLOCKED,false);return;}
+            int cd=walk_cardinal(shared->walk_direction);
+            double ox=px+(cd==3?-26:cd==4?26:0),oy=py+(cd==1?-26:cd==2?26:0);
+            if(native_cell_is_deep_water(ox,oy)){release_value(&player);finish_walk(WALK_WATER,false);return;}
             // At the reached border, click the adjacent outward cell directly.
             // Do not wait for a synthetic route to an assumed outer row first.
             shared->walk_x=px;shared->walk_y=py;
-            if(!native_click_exit(player,walk_cardinal(shared->walk_direction))){release_value(&player);finish_walk(WALK_BLOCKED,false);return;}
+            if(!native_click_exit(player,cd)){release_value(&player);finish_walk(WALK_BLOCKED,false);return;}
             walk_exit_activated=true;release_value(&player);walk_dispatch_pending=false;
             walk_progress=walk_started=GetTickCount64();return;
         }
         restore_camera(true);
         RV args[2]={numeric(shared->walk_x),numeric(shared->walk_y)},out=call_script(0x1805180,player,2,args);
-        release_value(&out);release_value(&player);walk_dispatch_pending=false;
-        walk_started=walk_progress=GetTickCount64();return;
+        release_value(&out);walk_dispatch_pending=false;
+        walk_started=walk_progress=GetTickCount64();
+        if(native_path_enters_deep_water(player)){release_value(&player);finish_walk(WALK_WATER,true);return;}
+        release_value(&player);return;
     }
+    if(native_path_enters_deep_water(player)){release_value(&player);finish_walk(WALK_WATER,true);return;}
     double x=member_number(player,"x"),y=member_number(player,"y");
     RV state=get_member(player,"state");bool idle=!strcmp(text_value(state),"idle")&&member_number(player,"movingIsDone")==1;
     double path=member_number(player,"path");bool safe=walk_safe(player);release_value(&state);release_value(&player);
@@ -248,7 +292,7 @@ static bool handle_walk_key(unsigned key,bool repeat,bool modifiers,bool foregro
         if(diagonal){shared->walk_state=WALK_MANUAL;start_walk(diagonal);return true;}
     }
     int result=request_walk(direction);
-    if(result){
+    if(result&&shared->walk_state!=WALK_WATER&&shared->walk_state!=WALK_DAMAGE){
         RV player=find_instance("o_player");
         shared->walk_state=valid_object(player)&&walk_threat(player)?WALK_THREAT:WALK_BLOCKED;
         release_value(&player);
