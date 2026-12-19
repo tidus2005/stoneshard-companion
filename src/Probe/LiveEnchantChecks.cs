@@ -71,6 +71,13 @@ internal static class LiveEnchantChecks
 
         var okResp = LiveEnchant.ParseApplyResponse("{\"ok\":true,\"itemId\":104523,\"name\":\"铁剑\",\"affix\":\"Lifesteal\",\"suffix\":\"嗜血\",\"value\":5,\"tries\":17,\"scrollsRemaining\":2}");
         Check(okResp is { Ok: true, ItemId: 104523, Affix: "Lifesteal", Value: 5, Tries: 17, ScrollsRemaining: 2 }, "parse apply ok response");
+        var nullValResp = LiveEnchant.ParseApplyResponse("{\"ok\":true,\"itemId\":104523,\"name\":\"铁剑\",\"affix\":\"Lifesteal\",\"suffix\":\"嗜血\",\"value\":null,\"tries\":17,\"scrollsRemaining\":2}");
+        Check(nullValResp is { Ok: true, ItemId: 104523, Affix: "Lifesteal", Value: 0, Tries: 17, ScrollsRemaining: 2 }, "parse apply null value response");
+        var nullItemSnap = LiveEnchant.Parse(
+            "{\"token\":\"0123456789abcdef\",\"safePlace\":true,\"place\":\"奥斯布鲁克\",\"scrolls\":2,\"cost\":2,\"locked\":false,\"items\":[" +
+            "{\"id\":200001,\"name\":\"生锈铁剑\",\"key\":\"o_inv_sword_rusty\",\"equipped\":true,\"metatype\":\"Weapon\",\"quality\":1,\"currentAffix\":\"\",\"currentSuffix\":\"\",\"currentValue\":null,\"eligible\":true,\"reason\":\"\",\"legalAffixes\":[\"Lifesteal\",\"CRT\"]}," +
+            "{\"id\":200002,\"name\":\"隐士戒指\",\"key\":\"o_inv_ring_hermit\",\"equipped\":true,\"metatype\":\"Armor\",\"quality\":6,\"currentAffix\":\"\",\"currentSuffix\":\"6 Ring\",\"currentValue\":null,\"eligible\":false,\"reason\":\"独特装备不可附魔\",\"legalAffixes\":[]}]}");
+        Check(nullItemSnap.Items.Length == 2 && nullItemSnap.Items[0].CurrentValue == 0 && nullItemSnap.Items[0].Eligible && nullItemSnap.Items[1].CurrentValue == 0 && !nullItemSnap.Items[1].Eligible, "parse native snapshot with currentValue:null on unenchanted & unique gear");
         var err25 = LiveEnchant.ParseApplyResponse("{\"ok\":false,\"mutated\":false,\"error\":\"不在安全区\"}");
         Check(err25 is { Ok: false, Mutated: false, Error: "不在安全区" }, "parse apply error 25 response");
         var err26 = LiveEnchant.ParseApplyResponse("{\"ok\":false,\"mutated\":true,\"error\":\"卷轴扣除异常\",\"tries\":360}");

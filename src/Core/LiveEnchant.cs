@@ -1,8 +1,30 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace StoneshardCompanion;
+
+internal sealed class NullableFiniteDoubleConverter : JsonConverter<double>
+{
+    public override double Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return 0;
+        if (reader.TokenType == JsonTokenType.Number)
+            return reader.TryGetDouble(out double value) && double.IsFinite(value) ? value : 0;
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            string? text = reader.GetString();
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) && double.IsFinite(parsed)
+                ? parsed
+                : 0;
+        }
+        throw new JsonException($"Unexpected token {reader.TokenType} when reading finite number.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, double value, JsonSerializerOptions options) =>
+        writer.WriteNumberValue(double.IsFinite(value) ? value : 0);
+}
 
 public sealed record EnchantAffixInfo(
     string Key,
@@ -30,7 +52,7 @@ public sealed record LiveEnchantItem(
     int Quality = 1,
     string CurrentAffix = "",
     string CurrentSuffix = "",
-    double CurrentValue = 0,
+    [property: JsonConverter(typeof(NullableFiniteDoubleConverter))] double CurrentValue = 0,
     bool Eligible = false,
     string Reason = "",
     string[]? LegalAffixes = null)
@@ -81,7 +103,7 @@ public sealed record EnchantApplyResponse(
     string Name = "",
     string Affix = "",
     string Suffix = "",
-    double Value = 0,
+    [property: JsonConverter(typeof(NullableFiniteDoubleConverter))] double Value = 0,
     int Tries = 0,
     int ScrollsRemaining = 0,
     string? Error = null);
@@ -210,8 +232,16 @@ public static class LiveEnchant
                 throw new IOException(message);
         }
 
-        var raw = JsonSerializer.Deserialize<LiveEnchantSnapshot>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-            ?? throw new IOException("未读到可附魔装备列表。");
+        LiveEnchantSnapshot raw;
+        try
+        {
+            raw = JsonSerializer.Deserialize<LiveEnchantSnapshot>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                ?? throw new IOException("未读到可附魔装备列表。");
+        }
+        catch (JsonException e)
+        {
+            throw new IOException("附魔台数据解析失败，请刷新重试或确认助手与游戏组件版本一致。", e);
+        }
 
         if (!Regex.IsMatch(raw.Token ?? "", "^[0-9a-f]{16}$") || raw.Scrolls < 0 || raw.Cost < 1 || raw.Cost > 10 || raw.Items is null)
             throw new IOException("附魔快照数据不完整，请确认使用新版助手组件（v27）。");
